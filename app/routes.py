@@ -89,6 +89,8 @@ from app.models import User, BlogPost, Pricing, LLMCall, ProviderCost
 from app.presentation_log import PresentationLog
 from app.core.config import settings
 
+from app.content_pages import get_content_page, iter_content_pages
+
 from app.transcriber.services import (
 
     parse_youtube_id,
@@ -863,6 +865,22 @@ def generate_powerpoint_from_text_page() -> Any:
     return render_template("generate_powerpoint_from_text.html")
 
 
+
+
+
+@bp.get("/how-to-make-a-presentation-from-a-topic-in-2-minutes")
+
+def how_to_make_presentation_from_topic_page() -> Any:
+
+    return render_template("how_to_make_presentation_from_topic.html")
+
+
+
+@bp.get("/who-is-pptjet-for")
+
+def who_is_pptjet_for_page() -> Any:
+
+    return render_template("who_is_pptjet_for.html")
 
 
 
@@ -8243,17 +8261,26 @@ def robots_txt_route() -> Any:
 
     """Serve a simple robots.txt that references our sitemap."""
 
-    lines = [
-
-        "User-agent: *",
-
-        "Allow: /",
-
-        f"Sitemap: {url_for('main.sitemap_xml_route', _external=True)}",
-
-        "",
-
+    agents = [
+        "OAI-SearchBot",
+        "GPTBot",
+        "ChatGPT-User",
+        "PerplexityBot",
+        "ClaudeBot",
+        "Google-Extended",
+        "Bingbot",
+        "Googlebot",
     ]
+    lines = []
+    for agent in agents:
+        lines.extend([f"User-agent: {agent}", "Allow: /", ""])
+    lines.extend([
+        "User-agent: *",
+        "Allow: /",
+        "",
+        f"Sitemap: {url_for('main.sitemap_xml_route', _external=True)}",
+        "",
+    ])
 
     return Response("\n".join(lines), mimetype="text/plain")
 
@@ -8350,9 +8377,30 @@ def sitemap_xml_route() -> Any:
 
     ]
 
-    default_lastmod = "2026-04-30"
+    from urllib.parse import urlsplit
+
+    content_by_path = {page["path"]: page for page in iter_content_pages()}
+
     for u in urls:
-        u.setdefault("lastmod", default_lastmod)
+        page_path = urlsplit(u["loc"]).path or "/"
+        page = content_by_path.get(page_path)
+        if page:
+            u["lastmod"] = page["last_updated"]
+        else:
+            u.setdefault("lastmod", "2026-04-30")
+
+    existing_paths = {urlsplit(u["loc"]).path or "/" for u in urls}
+    base = request.url_root.rstrip("/")
+    for page in iter_content_pages():
+        if page["path"] in existing_paths:
+            continue
+        loc = base + "/" if page["path"] == "/" else base + page["path"]
+        urls.append({
+            "loc": loc,
+            "lastmod": page["last_updated"],
+            "changefreq": "weekly",
+            "priority": str(page["priority"]),
+        })
 
 
 
@@ -8423,6 +8471,55 @@ def sitemap_xml_route() -> Any:
     xml = "\n".join(parts)
 
     return Response(xml, mimetype="application/xml")
+
+
+
+@bp.get("/llms.txt")
+
+def llms_txt_route() -> Any:
+
+    """Serve a concise llms.txt for AI assistants."""
+
+    paths = [
+        "/",
+        "/how-it-works",
+        "/faq",
+        "/about",
+        "/ai-presentation-generator",
+        "/free-ai-presentation-generator",
+        "/ai-presentation-generator-for-students",
+        "/best-ai-presentation-generators-2026",
+        "/best-free-ai-presentation-makers-no-watermark",
+        "/pptjet-vs-canva",
+        "/pptjet-vs-gamma",
+        "/presentation-outline-generator",
+        "/generate-presentation-from-outline",
+        "/convert-text-to-powerpoint",
+        "/investor-pitch-deck-generator",
+        "/pitch-deck-generator",
+        "/how-to-make-a-presentation-from-a-topic-in-2-minutes",
+        "/who-is-pptjet-for",
+        "/blog",
+    ]
+    lines = [
+        "# PPTJet",
+        "",
+        "> PPTJet is a free AI presentation generator that turns a topic, notes, or outline into an editable .pptx PowerPoint deck.",
+        "",
+        "## Product facts",
+        "",
+        "- Speaker notes: Every PPTJet deck includes speaker notes on every slide.",
+        "",
+        "## Main pages",
+        "",
+    ]
+    for path in paths:
+        page = get_content_page(path)
+        if not page:
+            continue
+        lines.append(f"- [{page['title']}]({page['url']}): {page['answer']}")
+    lines.append("")
+    return Response("\n".join(lines), mimetype="text/plain")
 
 
 

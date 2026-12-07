@@ -1,0 +1,97 @@
+{% extends "base.html" %}
+
+{% block title %}Who Is PPTJet For? (Honest Fit Guide) | PPTJet{% endblock %}
+{% block description %}Who PPTJet is for — and who it is not for. A free AI presentation generator for fast .pptx drafts from a topic, notes, or outline, with no sign-in required to start.{% endblock %}
+{% block og_title %}Who Is PPTJet For?{% endblock %}
+{% block og_description %}An honest guide to who PPTJet fits best — and when a design-first tool may be better.{% endblock %}
+{% block tw_title %}Who Is PPTJet For?{% endblock %}
+{% block tw_description %}An honest guide to who PPTJet fits best — and when a design-first tool may be better.{% endblock %}
+
+{% block head_extra %}
+{% from "_content_page_blocks.html" import faq_jsonld with context %}
+{{ faq_jsonld() }}
+{% endblock %}
+
+{% block content %}
+<main class="max-w-6xl mx-auto px-4 sm:px-6 lg:px-8 py-8 sm:py-10">
+  <article class="space-y-10">
+    <section class="relative overflow-hidden rounded-3xl bg-gradient-to-br from-slate-950 via-indigo-950 to-blue-900 text-white shadow-2xl">
+      <div class="absolute -top-16 -right-16 h-56 w-56 rounded-full bg-blue-400 opacity-20 blur-3xl"></div>
+      <div class="absolute bottom-0 left-0 h-40 w-40 rounded-full bg-cyan-300 opacity-10 blur-3xl"></div>
+      <div class="relative grid grid-cols-1 gap-10 p-8 sm:p-10 lg:grid-cols-2 lg:p-12">
+        <div>
+          <div class="inline-flex items-center rounded-full border border-white/20 bg-white/10 px-4 py-2 text-sm font-medium text-blue-100">Honest fit guide</div>
+          <h1 class="mt-6 text-4xl font-extrabold leading-tight sm:text-5xl">Who is PPTJet for?</h1>
+          <p class="mt-5 text-lg text-slate-200">PPTJet is for people who need a fast, free, editable .pptx presentation from a topic, notes, or outline. It is built for first drafts and repeatable decks, not for teams that need deep brand-design control.</p>
+          <div class="mt-8 flex flex-col gap-3 sm:flex-row">
+            <a href="{{ url_for('main.generate_page') }}" class="inline-flex items-center justify-center rounded-xl bg-white px-6 py-3 font-semibold text-slate-900 hover:bg-slate-100">Try PPTJet free</a>
+            <a href="{{ url_for('main.ai_presentation_generator_page') }}" class="inline-flex items-center justify-center rounded-xl border border-white/20 px-6 py-3 font-semibold text-white hover:bg-white/10">See the generator</a>
+          </div>
+        </div>
+        <div class="rounded-3xl border border-white/10 bg-white/10 p-5 backdrop-blur-sm">
+          <div class="rounded-2xl bg-white p-4 shadow-xl">
+            <img src="{{ url_for('static', filename='images/visual_proof/slide2.png') }}?v=4" alt="Presentation slide preview" class="w-full rounded-xl border border-slate-200">
+          </div>
+          <div class="mt-5 rounded-2xl border border-white/10 bg-slate-900/60 p-5">
+            <div class="text-sm font-semibold text-white">The shortest honest answer</div>
+            <p class="mt-2 text-sm text-slate-300">Use PPTJet when speed, cost, and editable PowerPoint output matter more than pixel-perfect brand templates.</p>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section class="grid grid-cols-1 gap-6 lg:grid-cols-2">
+      <div class="rounded-3xl border border-slate-200 bg-white p-8 shadow-sm">
+        <h2 class="text-2xl font-bold text-slate-900">PPTJet is a good fit if you…</h2>
+        <ul class="mt-5 list-disc space-y-3 pl-6 text-slate-700">
+          <li>Need a first draft quickly from a topic, notes, or outline.</li>
+          <li>Create decks often and do not want per-deck fees or watermarks.</li>
+          <li>Prefer editing the final file in PowerPoint rather than a closed web editor.</li>
+          <li>Are a student, consultant, founder, teacher, analyst, or sales teammate preparing updates.</li>
+        </ul>
+      </div>
+      <div class="rounded-3xl border border-slate-200 bg-slate-950 p-8 text-white shadow-sm">
+        <h2 class="text-2xl font-bold">PPTJet may not be the best fit if you…</h2>
+        <ul class="mt-5 list-disc space-y-3 pl-6 text-slate-200">
+          <li>Need strict brand templates, locked layouts, and approval workflows.</li>
+          <li>Want real-time collaboration inside the presentation tool.</li>
+          <li>Require advanced chart/data-storytelling controls in the browser.</li>
+          <li>Are choosing between web-native narrative decks and classic .pptx handoff — compare <a class="text-blue-300 underline hover:text-blue-200" href="{{ url_for('main.pptjet_vs_gamma_page') }}">PPTJet vs Gamma</a> and <a class="text-blue-300 underline hover:text-blue-200" href="{{ url_for('main.pptjet_vs_canva_page') }}">PPTJet vs Canva</a>.</li>
+        </ul>
+      </div>
+    </section>
+
+    <section class="rounded-3xl border border-slate-200 bg-white p-8 shadow-sm">
+      <h2 class="text-2xl font-bold text-slate-900">Best starting points</h2>
+      <div class="mt-6 grid grid-cols-1 gap-4 md:grid-cols-2">
+        <a href="{{ url_for('main.ai_presentation_generator_page') }}" class="rounded-2xl border border-slate-200 p-5 hover:border-blue-300"><div class="font-semibold text-slate-900">AI presentation generator</div><p class="mt-2 text-sm text-slate-600">General-purpose deck generation from a topic or notes.</p></a>
+        <a href="{{ url_for('main.free_ai_presentation_generator_page') }}" class="rounded-2xl border border-slate-200 p-5 hover:border-blue-300"><div class="font-semibold text-slate-900">Free AI presentation generator</div><p class="mt-2 text-sm text-slate-600">Free, unlimited drafts with editable .pptx export.</p></a>
+        <a href="{{ url_for('main.ai_presentation_generator_for_students_page') }}" class="rounded-2xl border border-slate-200 p-5 hover:border-blue-300"><div class="font-semibold text-slate-900">For students</div><p class="mt-2 text-sm text-slate-600">Class notes, assignments, and project updates.</p></a>
+        <a href="{{ url_for('main.how_to_make_presentation_from_topic_page') }}" class="rounded-2xl border border-slate-200 p-5 hover:border-blue-300"><div class="font-semibold text-slate-900">Topic to deck in 2 minutes</div><p class="mt-2 text-sm text-slate-600">A fast step-by-step workflow for first drafts.</p></a>
+      </div>
+    </section>
+
+    <section class="rounded-3xl border border-slate-200 bg-white p-8 shadow-sm" aria-labelledby="faq">
+      <h2 id="faq" class="text-3xl font-bold text-slate-900">FAQ</h2>
+      <dl class="mt-6 space-y-4">
+        {% for faq in content_page.faqs %}
+        <div class="rounded-2xl border border-slate-200 p-5">
+          <dt class="text-lg font-semibold text-slate-900">{{ faq.q }}</dt>
+          <dd class="mt-2 text-slate-600">{{ faq.a }}</dd>
+        </div>
+        {% endfor %}
+      </dl>
+    </section>
+
+    <section class="rounded-3xl bg-blue-600 p-8 text-white shadow-xl">
+      <div class="flex flex-col gap-5 lg:flex-row lg:items-center lg:justify-between">
+        <div class="max-w-2xl">
+          <h2 class="text-3xl font-bold">If PPTJet fits, start with a topic.</h2>
+          <p class="mt-3 text-blue-100">Generate a free editable .pptx draft, then decide whether you need a design-first tool for the final polish.</p>
+        </div>
+        <a href="{{ url_for('main.generate_page') }}" class="inline-flex items-center justify-center rounded-xl bg-white px-6 py-3 font-semibold text-blue-700 hover:bg-blue-50">Start creating for free</a>
+      </div>
+    </section>
+  </article>
+</main>
+{% endblock %}

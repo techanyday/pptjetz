@@ -7,6 +7,11 @@
 {% block tw_title %}Board Presentation Generator (Free & Unlimited){% endblock %}
 {% block tw_description %}Create a clear board presentation in minutes. Generate structured, visual slides for executive updates, metrics, and decisions using PPTJet. Free and unlimited, with no sign-in required to start.{% endblock %}
 
+{% block head_extra %}
+{% from "_content_page_blocks.html" import faq_jsonld with context %}
+{{ faq_jsonld() }}
+{% endblock %}
+
 {% block content %}
 <main class="max-w-6xl mx-auto px-4 sm:px-6 lg:px-8 py-8 sm:py-10">
   <article class="space-y-10">

@@ -2,6 +2,21 @@
 
 {% block title %}How It Works | PPTJet{% endblock %}
 
+{% block head_extra %}
+<script type="application/ld+json">
+{
+  "@context": "https://schema.org",
+  "@type": "SoftwareApplication",
+  "name": "PPTJet",
+  "applicationCategory": "BusinessApplication",
+  "operatingSystem": "Web",
+  "url": "https://pptjet.com/",
+  "offers": {"@type": "Offer", "price": "0", "priceCurrency": "USD"},
+  "description": "PPTJet is a free AI presentation generator that turns a topic, notes, or outline into an editable .pptx PowerPoint deck."
+}
+</script>
+{% endblock %}
+
 {% block content %}
 <div class="prose lg:prose-lg mx-auto">
     <h1 class="text-4xl font-bold mb-6 text-center">How PPTJet Works</h1>

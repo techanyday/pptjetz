@@ -2,6 +2,11 @@
 
 {% block title %}FAQ | PPTJet{% endblock %}
 
+{% block head_extra %}
+{% from "_content_page_blocks.html" import faq_jsonld with context %}
+{{ faq_jsonld() }}
+{% endblock %}
+
 {% block content %}
 <div class="prose lg:prose-lg mx-auto">
     <h1 class="text-4xl font-bold mb-6 text-center">Frequently Asked Questions</h1>
@@ -30,6 +35,9 @@
         presentations from your phone and view or edit them as long as you have a mobile
         PowerPoint-compatible app installed.
     </p>
+
+    <h2 class="mt-4 font-semibold text-xl">Does PPTJet add speaker notes?</h2>
+    <p>Yes. Every deck includes speaker notes on every slide, which you can edit in PowerPoint's notes pane.</p>
 
     <h2 class="mt-4 font-semibold text-xl">How do I contact support?</h2>
     <p>Email us at <a href="mailto:support@pptjet.com" class="text-blue-600 hover:underline">support@pptjet.com</a> or use the live chat on our site.</p>

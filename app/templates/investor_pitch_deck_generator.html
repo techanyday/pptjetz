@@ -7,6 +7,11 @@
 {% block tw_title %}Investor Pitch Deck Generator (Free & Unlimited){% endblock %}
 {% block tw_description %}Create a professional investor pitch deck in minutes. Generate structured, visual slides for investors using PPTJet. Free and unlimited, with no sign-in required to start.{% endblock %}
 
+{% block head_extra %}
+{% from "_content_page_blocks.html" import faq_jsonld with context %}
+{{ faq_jsonld() }}
+{% endblock %}
+
 {% block content %}
 <div class="max-w-4xl mx-auto px-4 sm:px-6 lg:px-8">
   <article class="bg-white rounded-xl shadow-sm border border-gray-200 p-6 sm:p-10">

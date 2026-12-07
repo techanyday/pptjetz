@@ -138,6 +138,7 @@ def create_app():
     @app.context_processor
     def inject_user():
         from flask import request
+        from .content_pages import get_content_page
         path = (request.path or "").lower()
         # Disable ads on admin and blog admin routes
         ads_enabled = not (path.startswith("/admin"))
@@ -169,6 +170,8 @@ def create_app():
             "BING_UET_TAG_ID": os.environ.get("BING_UET_TAG_ID", ""),
             # Google Search Console site verification (URL-prefix property via meta tag)
             "GOOGLE_SITE_VERIFICATION": os.environ.get("GOOGLE_SITE_VERIFICATION", ""),
+            # SEO content-page metadata (answer, last updated, key facts, FAQs)
+            "content_page": get_content_page(request.path),
         }
     
     # Add debug prints for template loading
@@ -262,6 +265,40 @@ def create_app():
             tid = getattr(g, "trace_id", None)
             if tid:
                 resp.headers["X-Trace-Id"] = str(tid)
+        except Exception:
+            pass
+        return resp
+
+    @app.after_request
+    def _inject_content_page_answer(resp):
+        try:
+            if request.method != "GET" or resp.status_code != 200:
+                return resp
+            if "text/html" not in (resp.content_type or ""):
+                return resp
+            from .content_pages import get_content_page
+            page = get_content_page(request.path)
+            if not page:
+                return resp
+            html = resp.get_data(as_text=True)
+            if '<p class="content-answer">' in html:
+                return resp
+            idx = html.find("</h1>")
+            if idx == -1:
+                return resp
+            from markupsafe import escape
+            parts = []
+            answer = page.get("answer")
+            if answer:
+                parts.append(f'<p class="content-answer">{escape(answer)}</p>')
+            last_updated = page.get("last_updated")
+            if last_updated and "Last updated" not in html:
+                parts.append(f'<p class="content-last-updated"><strong>Last updated:</strong> {escape(last_updated)}</p>')
+            if not parts:
+                return resp
+            insert_at = idx + len("</h1>")
+            block = "\n" + "\n".join(parts) + "\n"
+            resp.set_data(html[:insert_at] + block + html[insert_at:])
         except Exception:
             pass
         return resp

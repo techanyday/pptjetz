@@ -7,6 +7,21 @@
 {% block tw_title %}100% Free AI Presentation Generator – Unlimited PowerPoint Exports{% endblock %}
 {% block tw_description %}Create 100% free AI-generated PowerPoint presentations in seconds. Unlimited exports, no watermark, and no sign-in required to start with PPTJet.{% endblock %}
 
+{% block head_extra %}
+<script type="application/ld+json">
+{
+  "@context": "https://schema.org",
+  "@type": "SoftwareApplication",
+  "name": "PPTJet",
+  "applicationCategory": "BusinessApplication",
+  "operatingSystem": "Web",
+  "url": "https://pptjet.com/",
+  "offers": {"@type": "Offer", "price": "0", "priceCurrency": "USD"},
+  "description": "PPTJet is a free AI presentation generator that turns a topic, notes, or outline into an editable .pptx PowerPoint deck."
+}
+</script>
+{% endblock %}
+
 {% block content %}
 <style>
   .homepage-shell { background: #11172d; color: #e2e8f0; }
