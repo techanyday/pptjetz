@@ -292,7 +292,7 @@ def create_app():
             if answer:
                 parts.append(f'<p class="content-answer">{escape(answer)}</p>')
             last_updated = page.get("last_updated")
-            if last_updated and "Last updated" not in html:
+            if last_updated and request.path != "/" and "Last updated" not in html:
                 parts.append(f'<p class="content-last-updated"><strong>Last updated:</strong> {escape(last_updated)}</p>')
             if not parts:
                 return resp
