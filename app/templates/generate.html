@@ -89,10 +89,10 @@
                 <input type="checkbox" id="include_images" class="mr-2 h-4 w-4" checked>
                 <label for="include_images">Include Images</label>
             </div>
-            
+
             <div class="text-center">
                  <button id="selectThemeBtn" type="button" class="rounded-lg bg-cyan-400 px-6 py-3 font-semibold text-slate-950 shadow-lg shadow-cyan-400/20 hover:bg-cyan-300 focus:outline-none focus:ring-2 focus:ring-cyan-300">
-                    Continue to theme selection
+                    Continue
                 </button>
             </div>
         </form>
@@ -453,7 +453,11 @@ document.addEventListener('DOMContentLoaded', function() {
     try {
       sessionStorage.setItem('pptjet_draft_payload', JSON.stringify(draft));
     } catch (e) { console.warn('Could not store draft payload', e); }
+    {% if guided_enabled %}
+    window.location.assign({{ url_for('main.presentation_details_page') | tojson | safe }});
+    {% else %}
     window.location.assign({{ url_for('main.select_theme_page') | tojson | safe }});
+    {% endif %}
   });
 });
 </script>

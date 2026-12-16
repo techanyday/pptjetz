@@ -190,10 +190,18 @@
       date: draft.date || '',
       input_text: draft.input_text || '',
       num_slides: (draft.num_slides === null || typeof draft.num_slides === 'undefined') ? null : draft.num_slides,
+      slide_range: draft.slide_range || '',
+      slide_min: draft.slide_min || null,
+      slide_max: draft.slide_max || null,
       theme_name: currentTheme,
       generation_mode: draft.generation_mode || 'editorial',
       include_images: !!draft.include_images,
-      intent: draft.intent || ''
+      intent: draft.intent || '',
+      purpose: draft.purpose || '',
+      tone: draft.tone || '',
+      duration_minutes: draft.duration_minutes || '',
+      category: draft.category || '',
+      instructions: draft.instructions || ''
     };
 
     try {

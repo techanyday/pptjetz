@@ -45,13 +45,19 @@ def _write_notes(slide, notes: str) -> None:
         pass
 
 
-def build_editorial_pptx(deck_spec, out_path: str | os.PathLike[str], *, theme_name: str | None = None) -> str:
+def build_editorial_pptx(
+    deck_spec,
+    out_path: str | os.PathLike[str],
+    *,
+    theme_name: str | None = None,
+    theme: EditorialTheme | None = None,
+) -> str:
     prs = Presentation()
     prs.slide_width = 12192000
     prs.slide_height = 6858000
     blank = prs.slide_layouts[6]
     selected_theme = theme_name or getattr(deck_spec.style_guide, "theme_id", None) or "warm_editorial"
-    theme = EditorialTheme.from_name(selected_theme)
+    theme = theme or EditorialTheme.from_name(selected_theme)
     used_ids: set[str] = set()
     photo_count = 0
     photo_layout_count = 0

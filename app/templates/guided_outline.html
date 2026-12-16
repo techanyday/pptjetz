@@ -1,0 +1,424 @@
+{% extends "base.html" %}
+
+{% block title %}Guided outline — PPTJet{% endblock %}
+
+{% block content %}
+<style>
+  .review-shell{background:linear-gradient(180deg,#f8fbff 0%,#f4f7fb 100%);color:#17233f;font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Arial,sans-serif;}
+  .review-card{background:#fff;border:1px solid #dfe5ee;box-shadow:0 8px 24px rgba(31,52,88,.07);}
+  .review-title{color:#0d2d5f;font-weight:700;}
+  .review-input{background:#fff;border:0;color:#26344d;outline:none;}
+  .review-input:focus{box-shadow:inset 0 -2px 0 #2d6cdf;}
+  .review-input::placeholder{color:#94a3b8;}
+  .review-number{background:#edf5ff;color:#245fc0;}
+  .review-prompt{background:rgba(255,255,255,.98);border:2px solid #b9d4f7;box-shadow:0 16px 38px rgba(33,76,133,.16);}
+  .review-prompt:focus-within{border-color:#4e8fe5;box-shadow:0 16px 42px rgba(33,76,133,.2),0 0 0 4px rgba(45,108,223,.1);}
+  .review-shell .text-slate-500{color:#4b5563 !important;}
+  .review-shell .text-slate-400{color:#64748b !important;}
+  .review-shell .text-slate-700{color:#25324a !important;}
+  .review-shell .text-slate-800{color:#1f2937 !important;}
+</style>
+<div class="review-shell min-h-[calc(100vh-64px)] px-4 py-10 pb-16 sm:px-8 lg:px-12">
+  <div class="mx-auto max-w-5xl">
+    <header class="mb-8 flex flex-wrap items-end justify-between gap-5">
+      <div>
+        <div class="mb-3 text-[11px] font-bold uppercase tracking-[.2em] text-blue-600">PPTJet <span class="text-slate-300">/</span> Review workspace</div>
+        <h1 class="review-title text-4xl font-semibold tracking-[-.035em] sm:text-5xl">Review the plan</h1>
+        <p class="mt-3 max-w-2xl text-sm leading-6 text-slate-500">Make sure the story flows before PPTJet turns it into a polished PowerPoint.</p>
+      </div>
+      <div class="flex items-center gap-2">
+        <span id="status" class="hidden rounded-full border px-3 py-1.5 text-xs"></span>
+        <button id="undoBtn" class="rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs font-semibold text-slate-600 shadow-sm transition hover:border-blue-300 hover:text-blue-700 disabled:opacity-40" disabled>Undo</button>
+        <a href="{{ url_for('main.generate_page') }}" class="rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs font-semibold text-slate-600 shadow-sm transition hover:border-blue-300 hover:text-blue-700">New deck</a>
+        <button id="buildBtn" class="rounded-lg bg-gradient-to-r from-[#092d68] to-[#68aef5] px-5 py-2.5 text-sm font-bold text-white shadow-lg shadow-blue-900/10 transition hover:-translate-y-0.5 disabled:opacity-50">✦ Generate</button>
+      </div>
+    </header>
+
+    <section class="review-card mb-7 rounded-2xl p-5 sm:p-6">
+      <div class="flex flex-wrap items-center justify-between gap-4">
+        <div class="min-w-0 flex-1">
+          <label class="text-[10px] font-bold uppercase tracking-[.18em] text-slate-400">Presentation</label>
+          <input id="deckTitle" type="text" class="review-input mt-1 w-full text-xl font-semibold sm:text-2xl" />
+          <p id="thesis" class="mt-2 text-sm leading-6 text-slate-500"></p>
+        </div>
+      </div>
+      <p id="objective" class="mt-3 text-sm leading-6 text-slate-500"></p>
+      <div id="storylineWrap" class="hidden">
+        <p id="storyline"></p><div id="storylineOptions"></div>
+      </div>
+    </section>
+
+    <div class="mb-4 flex items-end justify-between gap-4">
+      <div>
+        <div class="text-[10px] font-bold uppercase tracking-[.18em] text-blue-600">Outline</div>
+        <h2 class="mt-1 text-xl font-semibold text-slate-800">The story, in sequence</h2>
+      </div>
+      <div class="flex items-center gap-3 text-xs text-slate-400">
+        <span><span id="slideCountLabel">—</span> slides</span>
+        <label for="regenCount" class="font-semibold text-slate-500">Slides</label>
+        <select id="regenCount" class="rounded-lg border border-slate-200 bg-white px-2 py-1.5 text-xs font-semibold text-slate-600">
+          {% for n in range(5, 16) %}<option value="{{ n }}">{{ n }}</option>{% endfor %}
+        </select>
+        <button id="regenBtn" type="button" class="rounded-lg border border-blue-200 bg-blue-50 px-3 py-1.5 font-semibold text-blue-700 transition hover:bg-blue-100 disabled:opacity-50" title="Regenerate the whole outline with this many slides">Regenerate outline</button>
+      </div>
+    </div>
+
+    <div id="slides" class="space-y-3"></div>
+
+    <div class="mt-5 flex justify-end text-xs text-slate-400">Edits save automatically · AI rewrites only when requested</div>
+  </div>
+</div>
+
+<script>
+(function () {
+  const deckId = {{ deck_id | tojson }};
+  const API = `/api/guided/${deckId}`;
+  const PHOTO_LAYOUTS = new Set(['cover_photo_block','split_photo_cards','stack_with_photo','loop_diagram','photo_overlay','numbered_list_photo','image_grid','quote_photo']);
+
+  let state = null;
+  let saveTimer = null;
+  let saving = false;
+
+  const $ = (id) => document.getElementById(id);
+  const slidesEl = $('slides');
+
+  function esc(s) {
+    return String(s == null ? '' : s).replace(/[&<>"']/g, (c) => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+  }
+  function status(msg, ok) {
+    const el = $('status');
+    if (!msg) { el.classList.add('hidden'); return; }
+    el.classList.remove('hidden');
+    el.className = 'mb-4 rounded-lg border px-4 py-3 text-sm ' + (ok === false ? 'border-red-200 bg-red-50 text-red-800' : 'border-emerald-200 bg-emerald-50 text-emerald-800');
+    el.textContent = msg;
+    setTimeout(() => el.classList.add('hidden'), 6000);
+  }
+  function wordCount(t) { return (String(t || '').trim().match(/\S+/g) || []).length; }
+
+  async function api(path, body) {
+    const resp = await fetch(API + path, {
+      method: body === undefined ? 'GET' : 'POST',
+      headers: { 'Content-Type': 'application/json', 'Accept': 'application/json' },
+      body: body === undefined ? undefined : JSON.stringify(body),
+    });
+    const data = await resp.json().catch(() => ({}));
+    if (!resp.ok || !data.ok) throw new Error(data.error || ('Request failed (' + resp.status + ')'));
+    return data;
+  }
+
+  function applyState(data) {
+    state = data;
+    $('deckTitle').value = data.deck_title || '';
+    $('thesis').textContent = data.plan && data.plan.thesis ? 'Central message: ' + data.plan.thesis : '';
+    $('objective').textContent = data.plan && data.plan.objective ? 'Objective: ' + data.plan.objective : '';
+    $('storyline').textContent = data.plan && data.plan.storyline ? data.plan.storyline : '';
+    const regen = $('regenCount');
+    if (regen && (data.slides || []).length) regen.value = String(Math.min(15, Math.max(5, data.slides.length)));
+    const opts = (data.plan && data.plan.storylines) || [];
+    $('storylineWrap').classList.toggle('hidden', !opts.length);
+    const optBox = $('storylineOptions');
+    optBox.innerHTML = '';
+    opts.forEach((s, i) => {
+      const b = document.createElement('button');
+      b.className = 'rounded-full border px-3 py-1 text-xs font-semibold ' + ((data.plan.active_storyline === i) ? 'border-blue-500 bg-blue-50 text-blue-700' : 'border-slate-300 text-slate-600 hover:border-blue-300');
+      b.textContent = s.title || ('Angle ' + (i + 1));
+      b.title = s.angle || '';
+      b.onclick = () => switchStoryline(i);
+      optBox.appendChild(b);
+    });
+    $('undoBtn').disabled = !(data.undo_depth > 0);
+    $('buildBtn').disabled = !(data.slides || []).length;
+    const slideCount = (data.slides || []).length;
+    $('slideCountLabel').textContent = slideCount;
+    const progressBar = $('progressBar');
+    if (progressBar) {
+      progressBar.style.width = Math.min(100, Math.max(8, slideCount / 15 * 100)) + '%';
+    }
+    renderSlides();
+  }
+
+  function fieldsSummary(fields) {
+    try {
+      const f = typeof fields === 'string' ? JSON.parse(fields) : fields;
+      if (!f || typeof f !== 'object') return '';
+      return Object.keys(f).slice(0, 4).map(k => k + ': ' + JSON.stringify(f[k]).slice(0, 60)).join('  ·  ');
+    } catch (e) { return ''; }
+  }
+
+  function contentBullets(slide) {
+    const fields = slide && slide.fields && typeof slide.fields === 'object' ? slide.fields : {};
+    const out = [];
+    const add = (value) => {
+      if (typeof value === 'string' && value.trim()) out.push(value.trim());
+    };
+    const addPair = (item) => {
+      if (!item || typeof item !== 'object') return;
+      const heading = item.heading || item.label || item.eyebrow || item.name || '';
+      const body = item.body || item.detail || item.caption || '';
+      add(heading && body ? `${heading}: ${body}` : (body || heading));
+    };
+    ['items','cards','rows','points','steps','actions','spokes','columns','stats','captions'].forEach((key) => {
+      const value = fields[key];
+      if (Array.isArray(value)) value.forEach((item) => typeof item === 'object' ? addPair(item) : add(item));
+    });
+    if (Array.isArray(fields.lines)) fields.lines.forEach(add);
+    ['sentence', 'banner_body', 'block_body', 'takeaway'].forEach((key) => {
+      if (fields[key]) add(fields[key]);
+    });
+    if (!out.length) {
+      Object.values(fields).forEach((value) => typeof value === 'string' && add(value));
+    }
+    // Guided slides may carry their substance in the declarative design rather
+    // than the legacy editorial fields. Keep the review outline useful in that
+    // case without exposing raw JSON to the presenter.
+    if (!out.length && slide && slide.design && Array.isArray(slide.design.elements)) {
+      const addDesignElement = (element) => {
+        if (!element || typeof element !== 'object') return;
+        const kind = String(element.type || '').toLowerCase();
+        if (kind === 'text' && typeof element.text === 'string') {
+          add(element.text);
+        } else if (kind === 'image' && typeof (element.query || element.image_query) === 'string') {
+          add(`Image: ${element.query || element.image_query}`);
+        } else if (kind === 'table') {
+          const columns = Array.isArray(element.columns) ? element.columns : [];
+          const rows = Array.isArray(element.rows) ? element.rows : [];
+          rows.slice(0, 3).forEach((row) => {
+            if (Array.isArray(row)) add(row.join(' · '));
+          });
+          if (!rows.length && columns.length) add(columns.join(' · '));
+        } else if (kind === 'group' && Array.isArray(element.elements)) {
+          element.elements.forEach(addDesignElement);
+        }
+      };
+      slide.design.elements.forEach(addDesignElement);
+    }
+    return out.slice(0, 5);
+  }
+
+  function renderSlides() {
+    slidesEl.innerHTML = '';
+    (state.slides || []).forEach((sl, i) => {
+      const card = document.createElement('article');
+      card.className = 'review-card overflow-hidden rounded-2xl';
+      card.dataset.sid = sl.slide_id;
+      const bullets = contentBullets(sl);
+      const bulletHtml = bullets.length
+        ? `<ul class="mt-3 space-y-1.5 text-sm leading-6 text-slate-500">${bullets.map((item) => `<li class="flex gap-2"><span class="mt-2 h-1.5 w-1.5 shrink-0 rounded-full bg-blue-500"></span><span>${esc(item)}</span></li>`).join('')}</ul>`
+        : '<p class="mt-3 text-sm italic text-slate-400">No supporting content yet.</p>';
+      const notesWords = wordCount(sl.notes);
+      card.innerHTML = `
+        <div class="flex min-h-[92px] items-stretch">
+          <div class="review-number flex w-12 shrink-0 items-center justify-center text-sm font-semibold sm:w-16">${i + 1}</div>
+          <div class="min-w-0 flex-1 px-5 py-4 sm:px-6">
+            <div class="flex items-start justify-between gap-3">
+              <input readonly tabindex="-1" class="st-title review-input min-w-0 flex-1 cursor-default pointer-events-none text-base font-bold text-slate-700 sm:text-lg" value="${esc(sl.action_title || '')}" placeholder="Slide title" />
+              <div class="flex shrink-0 items-center gap-1">
+                <button class="mv rounded-md px-1.5 py-1 text-slate-300 transition hover:bg-blue-50 hover:text-blue-600" data-dir="-1" ${i === 0 ? 'disabled' : ''} title="Move up">↑</button>
+                <button class="mv rounded-md px-1.5 py-1 text-slate-300 transition hover:bg-blue-50 hover:text-blue-600" data-dir="1" ${i === state.slides.length - 1 ? 'disabled' : ''} title="Move down">↓</button>
+                <button class="del ml-1 flex h-6 w-6 items-center justify-center rounded-full border border-slate-200 text-xs text-slate-300 transition hover:border-red-200 hover:text-red-500" title="Remove slide">−</button>
+              </div>
+            </div>
+            ${bulletHtml}
+            <div class="hidden">
+              <input class="st-purpose" value="${esc(sl.purpose || '')}" />
+              <input class="st-eyebrow" value="${esc(sl.eyebrow || '')}" />
+              <textarea class="st-fields">${esc(JSON.stringify(sl.fields || {}, null, 2))}</textarea>
+              <textarea class="st-notes">${esc(sl.notes || '')}</textarea>
+              <input class="st-instructions" value="${esc(sl.instructions || '')}" />
+              ${PHOTO_LAYOUTS.has(sl.layout) ? `<input class="st-imgq" value="${esc(sl.image ? (sl.image.queries || []).join(', ') : '')}" />` : ''}
+            </div>
+            <div class="mt-3 flex items-center justify-end text-[11px] text-slate-400">
+              <span>${notesWords} note words</span>
+            </div>
+          </div>
+        </div>`;
+      slidesEl.appendChild(card);
+    });
+    bindSlideEvents();
+  }
+
+  function readSlide(card) {
+    const q = (cls) => card.querySelector(cls);
+    let fields = {};
+    try { fields = JSON.parse(q('.st-fields').value || '{}'); }
+    catch (e) { throw new Error('Slide ' + (state.slides.findIndex(s => s.slide_id === card.dataset.sid) + 1) + ': fields JSON is invalid — ' + e.message); }
+    const sl = state.slides.find(s => s.slide_id === card.dataset.sid);
+    const out = Object.assign({}, sl, {
+      action_title: q('.st-title').value,
+      purpose: q('.st-purpose').value,
+      eyebrow: q('.st-eyebrow').value,
+      notes: q('.st-notes').value,
+      instructions: q('.st-instructions').value,
+      fields: fields,
+    });
+    const imgq = q('.st-imgq');
+    if (imgq) {
+      const queries = imgq.value.split(',').map(s => s.trim()).filter(Boolean).slice(0, 3);
+      const prevImg = (sl.image && typeof sl.image === 'object') ? sl.image : {};
+      out.image = queries.length ? { queries: queries, alt_text: prevImg.alt_text || '' } : null;
+      out.image_locked = true;
+    }
+    return out;
+  }
+
+  function collectSlides() {
+    return Array.prototype.map.call(slidesEl.querySelectorAll('[data-sid]'), readSlide);
+  }
+
+  function scheduleSave(extra) {
+    if (saveTimer) clearTimeout(saveTimer);
+    saveTimer = setTimeout(() => saveOutline(extra || {}), 400);
+  }
+
+  async function saveOutline(extra) {
+    if (saving) return;
+    saving = true;
+    try {
+      const slides = collectSlides();
+      const body = Object.assign({
+        slides: slides,
+        deck_title: $('deckTitle').value,
+        theme_name: 'GPT_GUIDED',
+      }, extra || {});
+      const data = await api('/outline', body);
+      applyState(data);
+      status('Outline saved', true);
+    } catch (e) {
+      status(e.message, false);
+    } finally {
+      saving = false;
+    }
+  }
+
+  function bindSlideEvents() {
+    slidesEl.querySelectorAll('.mv').forEach(btn => {
+      btn.onclick = () => {
+        const card = btn.closest('[data-sid]');
+        const idx = Array.prototype.indexOf.call(slidesEl.children, card);
+        const j = idx + parseInt(btn.dataset.dir, 10);
+        if (j < 0 || j >= slidesEl.children.length) return;
+        if (j > idx) slidesEl.insertBefore(card, slidesEl.children[j].nextSibling);
+        else slidesEl.insertBefore(card, slidesEl.children[j]);
+        renumber(); scheduleSave();
+      };
+    });
+    slidesEl.querySelectorAll('.dup').forEach(btn => {
+      btn.onclick = () => {
+        const card = btn.closest('[data-sid]');
+        const idx = Array.prototype.indexOf.call(slidesEl.children, card);
+        const clone = JSON.parse(JSON.stringify(collectSlides()[idx]));
+        clone.slide_id = 'new-' + Math.random().toString(36).slice(2, 10);
+        clone.action_title = (clone.action_title || 'Slide') + ' (copy)';
+        const slides = collectSlides();
+        slides.splice(idx + 1, 0, clone);
+        state.slides = slides;
+        renderSlides(); scheduleSave();
+      };
+    });
+    slidesEl.querySelectorAll('.del').forEach(btn => {
+      btn.onclick = () => {
+        const card = btn.closest('[data-sid]');
+        card.remove(); renumber(); scheduleSave();
+      };
+    });
+    slidesEl.querySelectorAll('.st-purpose,.st-eyebrow,.st-notes,.st-instructions,.st-fields,.st-imgq,.st-layout').forEach(el => {
+      el.oninput = () => scheduleSave();
+      el.onchange = () => scheduleSave();
+    });
+    slidesEl.querySelectorAll('.rw').forEach(btn => {
+      btn.onclick = async () => {
+        const card = btn.closest('[data-sid]');
+        const instr = card.querySelector('.rw-instr').value.trim();
+        if (!instr) { status('Enter a rewrite instruction first', false); return; }
+        await doRewrite(card, { instruction: instr });
+      };
+    });
+    slidesEl.querySelectorAll('.regen').forEach(btn => {
+      btn.onclick = async () => {
+        const card = btn.closest('[data-sid]');
+        await doRewrite(card, { regenerate: true });
+      };
+    });
+  }
+
+  function renumber() {
+    slidesEl.querySelectorAll('[data-sid]').forEach((card, i) => {
+      const num = card.querySelector('.review-number');
+      if (num) num.textContent = i + 1;
+    });
+  }
+
+  async function doRewrite(card, body) {
+    const sid = card.dataset.sid;
+    const statusEl = card.querySelector('.rw-status');
+    const btns = card.querySelectorAll('.rw,.regen');
+    btns.forEach(b => b.disabled = true);
+    statusEl.textContent = 'Rewriting…';
+    try {
+      const data = await api(`/slide/${sid}/rewrite`, body);
+      applyState(data);
+      status('Slide rewritten', true);
+    } catch (e) {
+      statusEl.textContent = '';
+      status(e.message, false);
+    } finally {
+      btns.forEach(b => b.disabled = false);
+    }
+  }
+
+  async function switchStoryline(index) {
+    try {
+      status('Rewriting slides for the selected storyline…');
+      const data = await api('/storyline', { index: index });
+      applyState(data);
+      status('Storyline applied', true);
+    } catch (e) { status(e.message, false); }
+  }
+
+  $('undoBtn').onclick = async () => {
+    try { applyState(await api('/undo', {})); status('Undone', true); }
+    catch (e) { status(e.message, false); }
+  };
+
+  $('deckTitle').oninput = () => scheduleSave();
+
+  $('buildBtn').onclick = async () => {
+    const btn = $('buildBtn');
+    btn.disabled = true; btn.textContent = 'Building…';
+    try {
+      await saveOutline({});
+      const data = await api('/build', { theme_name: 'GPT_GUIDED' });
+      window.location.assign(data.redirect_url || `/preview/${deckId}`);
+    } catch (e) {
+      status(e.message, false);
+      btn.disabled = false; btn.textContent = 'Approve & build';
+    }
+  };
+
+  $('regenBtn').onclick = async () => {
+    const count = Number($('regenCount').value);
+    if (!window.confirm(`Regenerate the outline with ${count} slides? Your current outline will be replaced (you can Undo).`)) return;
+    const btn = $('regenBtn');
+    btn.disabled = true; btn.textContent = 'Regenerating…';
+    try {
+      status('Regenerating your outline…');
+      applyState(await api('/regenerate', { slide_count: count }));
+      status('Outline regenerated', true);
+    } catch (e) {
+      status(e.message, false);
+    } finally {
+      btn.disabled = false; btn.textContent = 'Regenerate outline';
+    }
+  };
+
+  (async () => {
+    try {
+      const data = await api('');
+      applyState(data);
+    } catch (e) {
+      status('Could not load outline: ' + e.message, false);
+    }
+  })();
+})();
+</script>
+{% endblock %}

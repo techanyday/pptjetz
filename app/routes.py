@@ -151,6 +151,11 @@ GENERATE_JOBS: Dict[str, Dict[str, Any]] = {}
 
 GENERATE_JOBS_LOCK = threading.Lock()
 
+GENERATE_JOB_TIMEOUT_SECONDS = max(
+    int(getattr(settings, "GUIDED_TIMEOUT_SECONDS", 120) or 120) * 3,
+    int(os.getenv("PPTJET_GENERATE_JOB_TIMEOUT_SECONDS", "300") or 300),
+)
+
 
 
 
@@ -1333,6 +1338,12 @@ def generate_page() -> Any:
         or request.args.get("mode")
         or os.getenv("PPTJET_GENERATION_MODE", "hybrid_visual_spec")
     ).strip().lower()
+    try:
+        from app.services.guided import guided_engine_enabled
+
+        guided_enabled = guided_engine_enabled()
+    except Exception:  # noqa: BLE001
+        guided_enabled = False
     return render_template(
 
         "generate.html",
@@ -1340,6 +1351,8 @@ def generate_page() -> Any:
         disable_limits=disable_limits,
 
         generation_mode_default=generation_mode_default,
+
+        guided_enabled=guided_enabled,
 
         user=current_user,
 
@@ -1352,6 +1365,32 @@ def select_theme_page() -> Any:
     if not theme_entries:
         return redirect(url_for("main.generate_page"))
     return redirect(url_for("main.select_theme_detail_page", theme_slug=theme_entries[0]["slug"]))
+
+
+@bp.get("/presentation-details")
+def presentation_details_page() -> Any:
+    """Collect optional guided-generation context on its own screen."""
+    try:
+        from app.services.guided import guided_engine_enabled
+
+        if not guided_engine_enabled():
+            return redirect(url_for("main.select_theme_page"))
+    except Exception:
+        return redirect(url_for("main.select_theme_page"))
+    return render_template("presentation_details.html", user=current_user)
+
+
+@bp.get("/presentation-slide-count")
+def presentation_slide_count_page() -> Any:
+    """Choose the guided deck size before theme selection."""
+    try:
+        from app.services.guided import guided_engine_enabled
+
+        if not guided_engine_enabled():
+            return redirect(url_for("main.select_theme_page"))
+    except Exception:
+        return redirect(url_for("main.select_theme_page"))
+    return render_template("presentation_slide_count.html", user=current_user)
 
 
 @bp.get("/select-theme/<theme_slug>")
@@ -1806,21 +1845,42 @@ def generate() -> Any:
     # Start async job to avoid request timeouts (platform may return 502 for long sync requests).
     def _set_job_state(deck_id_in: str, state: dict) -> None:
         with GENERATE_JOBS_LOCK:
-            GENERATE_JOBS[deck_id_in] = dict(state)
+            snapshot = dict(state)
+            snapshot.setdefault("updated_at", time.time())
+            GENERATE_JOBS[deck_id_in] = snapshot
 
-    _set_job_state(deck_id, {"status": "running", "deck_id": deck_id, "trace_id": trace_id, "started_at": time.time()})
+    def _update_job_state(deck_id_in: str, **updates: Any) -> None:
+        with GENERATE_JOBS_LOCK:
+            current = dict(GENERATE_JOBS.get(deck_id_in) or {})
+            current.update({key: value for key, value in updates.items() if value is not None})
+            current["updated_at"] = time.time()
+            GENERATE_JOBS[deck_id_in] = current
+
+    _set_job_state(
+        deck_id,
+        {
+            "status": "running",
+            "deck_id": deck_id,
+            "trace_id": trace_id,
+            "started_at": time.time(),
+            "stage": "queued",
+            "stage_label": "Starting presentation generation…",
+        },
+    )
 
     def _run_generation_job() -> None:
         def _fail(msg: str, errs: List[str] | None = None) -> None:
-            st = {
-                "status": "error",
-                "deck_id": deck_id,
-                "trace_id": trace_id,
-                "error": msg,
-                "errors": (errs or [msg]),
-                "ended_at": time.time(),
-            }
-            _set_job_state(deck_id, st)
+            _update_job_state(
+                deck_id,
+                status="error",
+                deck_id=deck_id,
+                trace_id=trace_id,
+                error=msg,
+                errors=(errs or [msg]),
+                ended_at=time.time(),
+                stage="error",
+                stage_label=msg,
+            )
 
         try:
             if app_obj is not None:
@@ -1830,6 +1890,75 @@ def generate() -> Any:
 
             if ctx is not None:
                 ctx.push()
+
+            try:
+                from app.services.guided import guided_engine_enabled
+            except Exception:  # noqa: BLE001
+                guided_engine_enabled = lambda: False  # type: ignore[assignment]
+
+            if guided_engine_enabled():
+                try:
+                    from app.services.guided.planner import GuidedPlanError, plan_deck
+                    from app.services.guided.state import new_guided_state, save_deck, sync_top_level
+
+                    guided_request = {
+                        "topic": title or (input_text[:200] if input_text else "Presentation"),
+                        "audience": presenter or "",
+                        "purpose": str(payload.get("purpose") or ""),
+                        "category": str(payload.get("category") or ""),
+                        "tone": str(payload.get("tone") or ""),
+                        "duration_minutes": payload.get("duration_minutes") or "",
+                        "num_slides": num_slides,
+                        "slide_range": str(payload.get("slide_range") or ""),
+                        "slide_min": payload.get("slide_min"),
+                        "slide_max": payload.get("slide_max"),
+                        "instructions": str(payload.get("instructions") or ""),
+                        "source_text": input_text,
+                    }
+
+                    def _guided_progress(stage: str, label: str) -> None:
+                        _update_job_state(deck_id, status="running", stage=stage, stage_label=label)
+
+                    _guided_progress("planning", "Planning deck narrative…")
+                    plan_result = plan_deck(guided_request, progress_callback=_guided_progress)
+                    _guided_progress("saving", "Saving guided outline…")
+                    deck_obj = {
+                        "deck_id": deck_id,
+                        "guided": new_guided_state(guided_request, plan_result),
+                        "theme_name": "SLEEK",
+                        "deck_title": (plan_result.get("plan") or {}).get("title") or title or "Guided Presentation",
+                        "input_text": input_text,
+                    }
+                    sync_top_level(deck_obj)
+                    DECK_STORE[deck_id] = deck_obj
+                    save_deck(deck_id, deck_obj)
+                    _set_job_state(deck_id, {
+                        "status": "done",
+                        "deck_id": deck_id,
+                        "trace_id": trace_id,
+                        "redirect_url": f"/guided/{deck_id}",
+                        "ended_at": time.time(),
+                        "stage": "done",
+                        "stage_label": "Presentation ready.",
+                    })
+                    return
+                except GuidedPlanError as exc:
+                    try:
+                        current_app.logger.exception("generate_job:guided_failed trace_id=%s deck_id=%s", trace_id, deck_id)
+                    except Exception:
+                        pass
+                    _fail(str(exc), [str(exc)])
+                    return
+                except Exception as exc:  # noqa: BLE001
+                    try:
+                        current_app.logger.exception("generate_job:guided_failed trace_id=%s deck_id=%s", trace_id, deck_id)
+                    except Exception:
+                        pass
+                    _fail(
+                        "We couldn't complete this presentation. Please try again.",
+                        ["The presentation plan could not be generated. Please try again."],
+                    )
+                    return
 
             if generation_mode in {"openai_code_interpreter", "code_interpreter", "responses_code_interpreter"}:
                 try:
@@ -2278,6 +2407,38 @@ def api_generate_status(deck_id: str) -> Any:
         st = dict(GENERATE_JOBS.get(deck_id) or {})
 
     if st:
+        status = str(st.get("status") or "").lower()
+        started_at = st.get("started_at")
+        updated_at = st.get("updated_at") or started_at
+        now = time.time()
+        try:
+            elapsed_seconds = max(0, int(now - float(started_at))) if started_at is not None else None
+        except Exception:
+            elapsed_seconds = None
+        try:
+            idle_seconds = max(0, int(now - float(updated_at))) if updated_at is not None else None
+        except Exception:
+            idle_seconds = None
+        if status == "running" and idle_seconds is not None and idle_seconds > GENERATE_JOB_TIMEOUT_SECONDS:
+            st = {
+                **st,
+                "status": "error",
+                "error": "Generation timed out before completion. Please try again.",
+                "errors": ["Generation timed out before completion. Please try again."],
+                "ended_at": now,
+                "stage": "timeout",
+                "stage_label": "Generation timed out. Please try again.",
+                "elapsed_seconds": elapsed_seconds,
+                "idle_seconds": idle_seconds,
+                "updated_at": now,
+            }
+            with GENERATE_JOBS_LOCK:
+                GENERATE_JOBS[deck_id] = dict(st)
+        else:
+            if elapsed_seconds is not None:
+                st["elapsed_seconds"] = elapsed_seconds
+            if idle_seconds is not None:
+                st["idle_seconds"] = idle_seconds
         st.setdefault("ok", True)
         return jsonify(st)
 
@@ -2633,6 +2794,10 @@ def get_deck(deck_id: str) -> Any:
         "theme_name": deck.get("theme_name") or "SLEEK",
 
         "deck_title": deck.get("deck_title") or "Untitled",
+
+        "generation_mode": deck.get("generation_mode") or "",
+
+        "provider": deck.get("provider") or "",
 
     })
 
@@ -3394,7 +3559,349 @@ def outline_page(deck_id: str) -> Any:
     return render_template("outline.html", deck_id=deck_id)
 
 
+# ---------- Guided engine: interactive outline -> build ----------
 
+
+def _guided_deck(deck_id: str) -> dict | None:
+    """Load a guided deck from memory or disk; None if missing/not guided."""
+    deck = DECK_STORE.get(deck_id)
+    if not deck:
+        try:
+            from app.services.guided.state import load_deck
+
+            deck = load_deck(deck_id)
+        except Exception:
+            deck = None
+    if not isinstance(deck, dict):
+        return None
+    guided = deck.get("guided")
+    if not isinstance(guided, dict) or not guided:
+        return None
+    return deck
+
+
+def _guided_payload(deck: dict) -> dict:
+    from app.services.guided.schema import LAYOUT_LABELS
+    from app.services.guided.state import guided_state
+
+    guided = guided_state(deck)
+    plan = guided.get("plan") or {}
+    max_rewrites = int(getattr(settings, "GUIDED_REWRITE_MAX_PER_DECK", 30) or 30)
+    try:
+        rewrite_count = int(guided.get("rewrite_count") or 0)
+    except (TypeError, ValueError):
+        rewrite_count = 0
+    return {
+        "ok": True,
+        "deck_id": deck.get("deck_id"),
+        "status": guided.get("status") or "outline",
+        "deck_title": plan.get("title") or deck.get("deck_title") or "",
+        "theme_name": guided.get("theme_name") or deck.get("theme_name") or "SLEEK",
+        "plan": plan,
+        "request": guided.get("request") or {},
+        "global_instructions": guided.get("global_instructions") or "",
+        "slides": guided.get("slides") or [],
+        "rewrite_count": rewrite_count,
+        "max_rewrites": max_rewrites,
+        "layouts": [{"id": k, "label": v} for k, v in LAYOUT_LABELS.items()],
+        "built": guided.get("built"),
+        "undo_depth": len(guided.get("undo") or []),
+    }
+
+
+@bp.get("/guided/<deck_id>")
+def guided_outline_page(deck_id: str) -> Any:
+    deck = _guided_deck(deck_id)
+    if not deck:
+        abort(404)
+    return render_template("guided_outline.html", deck_id=deck_id)
+
+
+@bp.get("/api/guided/<deck_id>")
+def api_guided_state(deck_id: str) -> Any:
+    deck = _guided_deck(deck_id)
+    if not deck:
+        return jsonify({"ok": False, "error": "Guided deck not found"}), 404
+    return jsonify(_guided_payload(deck))
+
+
+@bp.post("/api/guided/<deck_id>/outline")
+def api_guided_save_outline(deck_id: str) -> Any:
+    """Persist outline edits: slides array (add/delete/duplicate/reorder/edit),
+    global instructions, deck title, theme. Manual edits only — no AI calls."""
+    deck = _guided_deck(deck_id)
+    if not deck:
+        return jsonify({"ok": False, "error": "Guided deck not found"}), 404
+    data = request.get_json(silent=True) or {}
+
+    from app.services.guided.schema import sanitize_slide, validate_slide
+    from app.services.guided.state import guided_state, invalidate_build, push_undo, save_deck, sync_top_level
+
+    guided = guided_state(deck)
+    existing = {str(s.get("slide_id")): s for s in (guided.get("slides") or []) if isinstance(s, dict)}
+    raw_slides = data.get("slides")
+    if not isinstance(raw_slides, list):
+        return jsonify({"ok": False, "error": "slides must be a list"}), 400
+
+    push_undo(guided)
+    new_slides = []
+    seen_ids = set()
+    errors = []
+    for index, raw in enumerate(raw_slides):
+        if not isinstance(raw, dict):
+            continue
+        sid = str(raw.get("slide_id") or "").strip()
+        previous = existing.get(sid) if sid else None
+        if sid and sid in seen_ids:
+            raw = {k: v for k, v in raw.items() if k != "slide_id"}
+            previous = None
+        slide = sanitize_slide(raw, previous=previous)
+        seen_ids.add(str(slide.get("slide_id")))
+        if isinstance(slide.get("design"), dict):
+            try:
+                from app.services.guided.design import validate_design
+                validate_design(slide["design"])
+            except ValueError as exc:
+                errors.append({"index": index + 1, "slide_id": slide.get("slide_id"), "error": str(exc)[:300]})
+                continue
+            new_slides.append(slide)
+            continue
+        slide_obj, error = validate_slide(slide)
+        if error:
+            errors.append({"index": index + 1, "slide_id": slide.get("slide_id"), "error": error[:300]})
+            continue
+        new_slides.append(slide)
+
+    if errors:
+        guided["undo"] = (guided.get("undo") or [])[:-1]  # roll back undo entry; nothing saved
+        first = errors[0].get("error") or "Invalid slide"
+        return jsonify({
+            "ok": False,
+            "error": f"Slide {errors[0].get('index')}: {first}",
+            "errors": errors,
+        }), 400
+
+    if not new_slides:
+        guided["undo"] = (guided.get("undo") or [])[:-1]  # roll back empty undo entry
+        return jsonify({"ok": False, "error": "Outline must keep at least one valid slide", "errors": errors}), 400
+
+    guided["slides"] = new_slides
+    if "global_instructions" in data:
+        guided["global_instructions"] = str(data.get("global_instructions") or "")[:4000]
+    plan = guided.get("plan") or {}
+    if "deck_title" in data and str(data.get("deck_title") or "").strip():
+        plan["title"] = str(data.get("deck_title")).strip()[:180]
+        guided["plan"] = plan
+    if "theme_name" in data and str(data.get("theme_name") or "").strip():
+        guided["theme_name"] = str(data.get("theme_name")).strip()[:40].upper()
+    guided["status"] = "outline"
+    deck["guided"] = guided
+    invalidate_build(deck)
+    sync_top_level(deck)
+    DECK_STORE[deck_id] = deck
+    save_deck(deck_id, deck)
+    payload = _guided_payload(deck)
+    payload["errors"] = errors
+    return jsonify(payload)
+
+
+@bp.post("/api/guided/<deck_id>/slide/<slide_id>/rewrite")
+def api_guided_rewrite_slide(deck_id: str, slide_id: str) -> Any:
+    """AI-rewrite a single slide. Only this slide changes."""
+    deck = _guided_deck(deck_id)
+    if not deck:
+        return jsonify({"ok": False, "error": "Guided deck not found"}), 404
+    data = request.get_json(silent=True) or {}
+    instruction = str(data.get("instruction") or "").strip()
+    regenerate = str(data.get("regenerate") or "").strip().lower() in {"1", "true", "yes"}
+    if not instruction and not regenerate:
+        return jsonify({"ok": False, "error": "instruction is required"}), 400
+    if regenerate and not instruction:
+        instruction = "Regenerate this slide with a fresh angle while keeping the same purpose."
+
+    from app.services.guided.rewrite import GuidedRewriteError, neighbor_titles, rewrite_slide
+    from app.services.guided.schema import validate_slide
+    from app.services.guided.design import validate_design
+    from app.services.guided.state import guided_state, invalidate_build, push_undo, save_deck, sync_top_level
+
+    guided = guided_state(deck)
+    slides = guided.get("slides") or []
+    index = next((i for i, s in enumerate(slides) if isinstance(s, dict) and str(s.get("slide_id")) == slide_id), -1)
+    if index < 0:
+        return jsonify({"ok": False, "error": "Slide not found"}), 404
+
+    try:
+        push_undo(guided)
+        updated = rewrite_slide(
+            guided,
+            slides[index],
+            instruction,
+            neighbors=neighbor_titles(slides, index),
+        )
+        if isinstance(updated.get("design"), dict):
+            try:
+                validate_design(updated["design"], require_composition=True)
+            except ValueError as exc:
+                raise GuidedRewriteError(f"Rewritten declarative design failed validation: {exc}") from exc
+        else:
+            _, error = validate_slide(updated)
+            if error:
+                raise GuidedRewriteError(f"Rewritten slide failed validation: {error[:200]}")
+        slides[index] = updated
+        guided["slides"] = slides
+        guided["rewrite_count"] = int(guided.get("rewrite_count") or 0) + 1
+        deck["guided"] = guided
+        invalidate_build(deck)
+        sync_top_level(deck)
+        DECK_STORE[deck_id] = deck
+        save_deck(deck_id, deck)
+        return jsonify(_guided_payload(deck))
+    except GuidedRewriteError as exc:
+        guided["undo"] = (guided.get("undo") or [])[:-1]
+        return jsonify({"ok": False, "error": str(exc)}), 429 if "limit" in str(exc).lower() else 502
+    except Exception as exc:  # noqa: BLE001
+        try:
+            current_app.logger.exception("guided_rewrite_failed deck_id=%s slide=%s", deck_id, slide_id)
+        except Exception:
+            pass
+        guided["undo"] = (guided.get("undo") or [])[:-1]
+        return jsonify({"ok": False, "error": f"Rewrite failed: {exc}"}), 502
+
+
+@bp.post("/api/guided/<deck_id>/storyline")
+def api_guided_storyline(deck_id: str) -> Any:
+    """Switch to an alternative storyline and regenerate slide content (one call)."""
+    deck = _guided_deck(deck_id)
+    if not deck:
+        return jsonify({"ok": False, "error": "Guided deck not found"}), 404
+    data = request.get_json(silent=True) or {}
+    try:
+        index = int(data.get("index"))
+    except (TypeError, ValueError):
+        return jsonify({"ok": False, "error": "index is required"}), 400
+
+    from app.services.guided.planner import GuidedPlanError, replan_storyline
+    from app.services.guided.state import guided_state, invalidate_build, push_undo, save_deck, sync_top_level
+
+    guided = guided_state(deck)
+    try:
+        push_undo(guided)
+        replan_storyline(deck, index)
+        deck["guided"] = guided
+        invalidate_build(deck)
+        sync_top_level(deck)
+        DECK_STORE[deck_id] = deck
+        save_deck(deck_id, deck)
+        return jsonify(_guided_payload(deck))
+    except GuidedPlanError as exc:
+        guided["undo"] = (guided.get("undo") or [])[:-1]
+        return jsonify({"ok": False, "error": str(exc)}), 502
+    except Exception as exc:  # noqa: BLE001
+        guided["undo"] = (guided.get("undo") or [])[:-1]
+        return jsonify({"ok": False, "error": f"Storyline rewrite failed: {exc}"}), 502
+
+
+@bp.post("/api/guided/<deck_id>/regenerate")
+def api_guided_regenerate_outline(deck_id: str) -> Any:
+    """Regenerate the whole outline with a new slide count."""
+    deck = _guided_deck(deck_id)
+    if not deck:
+        return jsonify({"ok": False, "error": "Guided deck not found"}), 404
+    try:
+        slide_count = int((request.get_json(silent=True) or {}).get("slide_count"))
+    except (TypeError, ValueError):
+        return jsonify({"ok": False, "error": "slide_count must be a number"}), 400
+    slide_count = max(5, min(15, slide_count))
+
+    from app.services.guided.planner import GuidedPlanError, plan_deck
+    from app.services.guided.state import guided_state, invalidate_build, push_undo, save_deck, sync_top_level
+
+    guided = guided_state(deck)
+    guided_request = {
+        **(guided.get("request") or {}),
+        "num_slides": slide_count,
+        "slide_min": slide_count,
+        "slide_max": slide_count,
+    }
+    try:
+        result = plan_deck(guided_request)
+    except GuidedPlanError as exc:
+        return jsonify({"ok": False, "error": str(exc)}), 502
+    except Exception as exc:  # noqa: BLE001
+        current_app.logger.exception("guided_outline_regenerate_failed deck_id=%s", deck_id)
+        return jsonify({"ok": False, "error": f"Outline regeneration failed: {exc}"}), 502
+    push_undo(guided)
+    guided["request"] = {**(guided.get("request") or {}), "num_slides": slide_count}
+    guided["plan"] = result.get("plan") or guided.get("plan") or {}
+    guided["slides"] = result.get("slides") or []
+    guided["status"] = "outline"
+    deck["guided"] = guided
+    invalidate_build(deck)
+    sync_top_level(deck)
+    DECK_STORE[deck_id] = deck
+    save_deck(deck_id, deck)
+    return jsonify(_guided_payload(deck))
+
+
+@bp.post("/api/guided/<deck_id>/undo")
+def api_guided_undo(deck_id: str) -> Any:
+    deck = _guided_deck(deck_id)
+    if not deck:
+        return jsonify({"ok": False, "error": "Guided deck not found"}), 404
+    from app.services.guided.state import guided_state, invalidate_build, pop_undo, save_deck, sync_top_level
+
+    guided = guided_state(deck)
+    if not pop_undo(guided):
+        return jsonify({"ok": False, "error": "Nothing to undo"}), 400
+    deck["guided"] = guided
+    invalidate_build(deck)
+    sync_top_level(deck)
+    DECK_STORE[deck_id] = deck
+    save_deck(deck_id, deck)
+    return jsonify(_guided_payload(deck))
+
+
+@bp.post("/api/guided/<deck_id>/build")
+def api_guided_build(deck_id: str) -> Any:
+    """Approve the outline and have OpenAI build the final editable .pptx."""
+    deck = _guided_deck(deck_id)
+    if not deck:
+        return jsonify({"ok": False, "error": "Guided deck not found"}), 404
+
+    from app.services.guided.state import guided_state, save_deck, sync_top_level
+
+    guided = guided_state(deck)
+    if not (guided.get("slides") or []):
+        return jsonify({"ok": False, "error": "Outline has no slides"}), 400
+    try:
+        from app.services.guided.build import build_guided_pptx
+        pptx_path = build_guided_pptx(deck, theme_name="GPT_GUIDED")
+        theme = "GPT_GUIDED"
+        # build_guided_pptx already records guided["built"] (including which
+        # backend actually produced the file); only update the fields it does
+        # not own so we never clobber that provider attribution.
+        guided = guided_state(deck)
+        guided["status"] = "ready"
+        guided["theme_name"] = theme
+        deck["guided"] = guided
+        deck["provider"] = (guided.get("built") or {}).get("provider") or "guided_declarative_renderer"
+        sync_top_level(deck)
+        DECK_STORE[deck_id] = deck
+        save_deck(deck_id, deck)
+        return jsonify({
+            "ok": True,
+            "deck_id": deck_id,
+            "pptx_path": pptx_path,
+            "redirect_url": f"/preview/{deck_id}?theme={theme}",
+        })
+    except Exception as exc:
+        if exc.__class__.__name__ == "GuidedBuildError":
+            return jsonify({"ok": False, "error": str(exc)}), 400
+        try:
+            current_app.logger.exception("guided_build_failed deck_id=%s", deck_id)
+        except Exception:
+            pass
+        return jsonify({"ok": False, "error": f"Build failed: {exc}"}), 500
 
 
 @bp.get("/preview/<deck_id>")
@@ -3512,7 +4019,7 @@ def _export_presentation_impl() -> Any:
         except Exception:
             stored_deck = None
     stored_mode = str((stored_deck or {}).get("generation_mode") or "").strip().lower()
-    if stored_mode in {"editorial", "editorial_deck"}:
+    if stored_mode in {"editorial", "editorial_deck", "guided"}:
         slides_payload = (stored_deck or {}).get("slides") or (stored_deck or {}).get("slides_out") or []
         theme_key = (theme_name or (stored_deck or {}).get("theme_name") or "SLEEK").strip().upper()
         export_dir = os.path.join(PREVIEW_ROOT, deck_id, "exports", theme_key)

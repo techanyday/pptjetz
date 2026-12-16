@@ -493,22 +493,28 @@ def timeline(slide, spec, theme, image_bytes=None):
 def hub_spoke(slide, spec, theme, image_bytes=None):
     _background(slide, theme)
     _title(slide, spec, theme)
-    _shape(slide, "hub", 5.15, 2.75, 3.0, 1.25, theme.blue, line=theme.blue, kind=MSO_AUTO_SHAPE_TYPE.OVAL)
-    _text(slide, "hub_text", spec.fields.center, 5.45, 3.1, 2.4, 0.4, theme, size=18, color=theme.white, bold=True, align=PP_ALIGN.CENTER)
+    # The hub/spoke ring is sized and centered so that even the top spoke's
+    # card clears the title rule at y=1.30 with margin, rather than
+    # overlapping the title text (the vertical radius must stay small enough
+    # that hub_cy - radius_y - 0.5 lands safely below 1.30).
+    _shape(slide, "hub", 5.15, 3.3, 3.0, 1.25, theme.blue, line=theme.blue, kind=MSO_AUTO_SHAPE_TYPE.OVAL)
+    _text(slide, "hub_text", spec.fields.center, 5.45, 3.65, 2.4, 0.4, theme, size=18, color=theme.white, bold=True, align=PP_ALIGN.CENTER)
     import math
     count = len(spec.fields.spokes)
+    hub_cx, hub_cy = 6.65, 3.925
+    radius_x, radius_y = 5.0, 1.8
     positions = [
-        (6.65 + 5.0 * math.cos(-math.pi / 2 + index * 2 * math.pi / count) - 1.3,
-         3.38 + 2.35 * math.sin(-math.pi / 2 + index * 2 * math.pi / count) - 0.5)
+        (hub_cx + radius_x * math.cos(-math.pi / 2 + index * 2 * math.pi / count) - 1.3,
+         hub_cy + radius_y * math.sin(-math.pi / 2 + index * 2 * math.pi / count) - 0.5)
         for index in range(count)
     ]
     connectors = []
     for index, spoke in enumerate(spec.fields.spokes):
         x, y = positions[index]
-        dx, dy = x + 1.3 - 6.65, y + 0.5 - 3.38
+        dx, dy = x + 1.3 - hub_cx, y + 0.5 - hub_cy
         length = max((dx * dx + dy * dy) ** 0.5, 0.1)
         ux, uy = dx / length, dy / length
-        connector = slide.shapes.add_connector(MSO_CONNECTOR.STRAIGHT, Inches(6.65 + ux * 1.5), Inches(3.38 + uy * 0.65), Inches(x + 1.3 - ux * 1.3), Inches(y + 0.5 - uy * 0.5))
+        connector = slide.shapes.add_connector(MSO_CONNECTOR.STRAIGHT, Inches(hub_cx + ux * 1.5), Inches(hub_cy + uy * 0.65), Inches(x + 1.3 - ux * 1.3), Inches(y + 0.5 - uy * 0.5))
         connector.name = f"hub_connector_{index}"
         connector.line.color.rgb = rgb(theme.rust); connector.line.width = Pt(1.2); connector.shadow.inherit = False
         _remove_theme_style(connector)

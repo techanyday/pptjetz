@@ -39,14 +39,6 @@
             <p class="mt-1 text-sm text-slate-300">Scroll through the rendered slides before downloading the editable PowerPoint.</p>
           </div>
           <div class="flex items-center gap-2">
-            <div class="flex flex-col items-start">
-              <label for="themeSelect" class="text-xs font-semibold tracking-wide text-slate-300">THEME</label>
-              <select id="themeSelect" class="mt-1 rounded-lg border border-white/15 bg-[#192346] px-3 py-2 text-sm text-white" aria-label="Theme">
-                {% for t in themes %}
-                <option value="{{ t }}">{{ 'PRIME MERIDIAN' if t == 'prime_meridian' else t }}</option>
-                {% endfor %}
-              </select>
-            </div>
              <a href="{{ url_for('main.generate_page') }}" class="rounded-lg border border-white/15 px-4 py-2 text-sm text-slate-200 hover:bg-white/5">Back</a>
           </div>
         </div>
@@ -127,6 +119,7 @@
   const downloadLink = document.getElementById('downloadLink');
   const themeSelect = document.getElementById('themeSelect');
   let editorialDeck = false;
+  let guidedDeck = false;
   let previewAttempts = 0;
 
   function getTheme() {
@@ -146,7 +139,7 @@
     try {
       if (themeSelect) themeSelect.disabled = isBusy || editorialDeck;
       if (downloadLink) downloadLink.classList.toggle('opacity-60', isBusy);
-      if (metaEl) metaEl.textContent = label || '';
+      if (metaEl && label !== undefined) metaEl.textContent = label;
     } catch (e) {
       console.warn(e);
     }
@@ -176,7 +169,9 @@
       const resp = await fetch(`/api/decks/${deckId}`);
       if (!resp.ok) return null;
       const data = await resp.json();
-      editorialDeck = String(data.generation_mode || data.provider || '').toLowerCase() === 'editorial';
+      const mode = String(data.generation_mode || data.provider || '').toLowerCase();
+      editorialDeck = ['editorial', 'editorial_deck', 'guided'].includes(mode);
+      guidedDeck = mode === 'guided';
       const t = (data && data.theme_name) ? String(data.theme_name) : '';
       if (themeSelect && t) themeSelect.value = t;
       updateDownloadHref();
@@ -225,8 +220,8 @@
     return data;
   }
 
-  async function boot() {
-    setBusy(true, 'Loading preview...');
+  async function boot(retried) {
+    setBusy(true, retried ? 'Rendering slides...' : 'Loading preview...');
     try {
       const deck = await loadDeckAndInitTheme();
       if (!deck) throw new Error('Deck not found');
@@ -241,7 +236,7 @@
         if (editorialDeck && previewAttempts < 30) {
           previewAttempts += 1;
           if (metaEl) metaEl.textContent = 'Rendering slides...';
-          setTimeout(boot, 1200);
+          setTimeout(() => boot(true), 1200);
           return;
         }
         setDownloadEnabled(false);
@@ -259,6 +254,13 @@
       setBusy(false);
       setDownloadEnabled(true);
       if (metaEl) metaEl.textContent = `${imgs.length} slides`;
+      if (guidedDeck && actionsEl) {
+        const editLink = document.createElement('a');
+        editLink.className = 'inline-block mr-2 rounded-lg border border-white/20 px-4 py-2 text-sm font-semibold text-white hover:bg-white/10';
+        editLink.href = `/guided/${deckId}`;
+        editLink.textContent = 'Back to outline';
+        actionsEl.prepend(editLink);
+      }
     } catch (e) {
       console.error(e);
       setDownloadEnabled(false);
@@ -302,7 +304,7 @@
       console.error(err);
       alert(err && err.message ? err.message : 'Export failed');
     } finally {
-      setBusy(false);
+      setBusy(false, '');
     }
   });
 

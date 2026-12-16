@@ -1,0 +1,113 @@
+{% extends "base.html" %}
+
+{% block title %}Choose your presentation size - PPTJet{% endblock %}
+
+{% block content %}
+<div class="min-h-screen overflow-hidden bg-[#090d1f] px-4 py-10 text-slate-100 sm:py-16">
+  <div class="pointer-events-none absolute inset-x-0 top-0 h-[520px] opacity-80"
+       style="background: radial-gradient(circle at 18% 12%, rgba(34,211,238,.18), transparent 34%), radial-gradient(circle at 85% 8%, rgba(99,102,241,.18), transparent 32%);"></div>
+  <div class="relative mx-auto max-w-6xl">
+    <div class="mx-auto max-w-3xl text-center">
+      <div class="mb-4 inline-flex items-center gap-2 rounded-full border border-cyan-300/20 bg-cyan-300/10 px-3 py-1 text-[11px] font-bold uppercase tracking-[0.22em] text-cyan-200">
+        <span class="h-1.5 w-1.5 rounded-full bg-cyan-300 shadow-[0_0_12px_rgba(103,232,249,.9)]"></span>
+        Presentation scale
+      </div>
+      <h1 class="text-4xl font-semibold tracking-[-0.03em] text-white sm:text-6xl">How much room should your story take?</h1>
+      <p class="mx-auto mt-5 max-w-2xl text-base leading-7 text-slate-400 sm:text-lg">
+        Choose a range and let PPTJet decide the right number of slides for the narrative.
+        You can still add, remove, and reorder slides on the editable outline.
+      </p>
+    </div>
+
+    <form id="slideCountForm" class="mx-auto mt-12 max-w-5xl">
+      <div class="grid gap-5 md:grid-cols-3">
+        <label class="size-option group relative cursor-pointer">
+          <input class="peer sr-only" type="radio" name="slide_range" value="1-5" data-min="1" data-max="5">
+          <span class="relative flex min-h-[270px] flex-col overflow-hidden rounded-3xl border border-white/10 bg-white/[0.045] p-6 shadow-2xl shadow-black/20 transition duration-300 group-hover:-translate-y-1 group-hover:border-cyan-300/40 group-hover:bg-white/[0.07] peer-checked:-translate-y-1 peer-checked:border-cyan-300 peer-checked:bg-cyan-300/[0.12] peer-checked:shadow-[0_20px_70px_rgba(34,211,238,.12)]">
+            <span class="absolute right-5 top-5 flex h-7 w-7 items-center justify-center rounded-full border border-white/20 text-xs text-transparent peer-checked:border-cyan-200 peer-checked:bg-cyan-300 peer-checked:text-slate-950">✓</span>
+            <span class="text-sm font-semibold text-slate-300">Quick spark</span>
+            <span class="mt-5 text-5xl font-semibold tracking-tight text-white">1–5</span>
+            <span class="mt-2 text-sm font-medium text-cyan-200">slides</span>
+            <span class="mt-auto border-t border-white/10 pt-5 text-sm leading-6 text-slate-400">A focused idea, short briefing, or fast visual summary.</span>
+          </span>
+        </label>
+
+        <label class="size-option group relative cursor-pointer">
+          <input class="peer sr-only" type="radio" name="slide_range" value="6-10" data-min="6" data-max="10">
+          <span class="relative flex min-h-[270px] flex-col overflow-hidden rounded-3xl border border-white/10 bg-white/[0.045] p-6 shadow-2xl shadow-black/20 transition duration-300 group-hover:-translate-y-1 group-hover:border-indigo-300/40 group-hover:bg-white/[0.07] peer-checked:-translate-y-1 peer-checked:border-indigo-300 peer-checked:bg-indigo-300/[0.12] peer-checked:shadow-[0_20px_70px_rgba(99,102,241,.14)]">
+            <span class="absolute right-5 top-5 flex h-7 w-7 items-center justify-center rounded-full border border-white/20 text-xs text-transparent peer-checked:border-indigo-200 peer-checked:bg-indigo-300 peer-checked:text-slate-950">✓</span>
+            <span class="text-sm font-semibold text-slate-300">Clear narrative</span>
+            <span class="mt-5 text-5xl font-semibold tracking-tight text-white">6–10</span>
+            <span class="mt-2 text-sm font-medium text-indigo-200">slides</span>
+            <span class="mt-auto border-t border-white/10 pt-5 text-sm leading-6 text-slate-400">A concise presentation with enough space for a beginning, middle, and close.</span>
+          </span>
+        </label>
+
+        <label class="size-option group relative cursor-pointer">
+          <input class="peer sr-only" type="radio" name="slide_range" value="11-15" data-min="11" data-max="15">
+          <span class="relative flex min-h-[270px] flex-col overflow-hidden rounded-3xl border border-cyan-300/70 bg-gradient-to-br from-cyan-300/[0.16] via-indigo-400/[0.10] to-white/[0.04] p-6 shadow-[0_24px_90px_rgba(34,211,238,.12)] transition duration-300 group-hover:-translate-y-1 peer-checked:-translate-y-1 peer-checked:border-cyan-200 peer-checked:shadow-[0_24px_100px_rgba(34,211,238,.2)]">
+            <span class="absolute right-5 top-5 flex h-7 w-7 items-center justify-center rounded-full border border-white/20 text-xs text-transparent peer-checked:border-cyan-200 peer-checked:bg-cyan-300 peer-checked:text-slate-950">✓</span>
+            <span class="inline-flex w-fit rounded-full bg-cyan-300/15 px-2 py-1 text-[10px] font-bold uppercase tracking-[0.16em] text-cyan-200">Comprehensive</span>
+            <span class="mt-4 text-5xl font-semibold tracking-tight text-white">11–15</span>
+            <span class="mt-2 text-sm font-medium text-cyan-200">slides</span>
+            <span class="mt-auto border-t border-white/10 pt-5 text-sm leading-6 text-slate-300">A richer story with room for evidence, examples, visuals, and a strong conclusion.</span>
+          </span>
+        </label>
+      </div>
+
+      <div class="mt-10 flex flex-wrap items-center justify-between gap-3 border-t border-white/10 pt-6">
+        <a href="{{ url_for('main.presentation_details_page') }}" class="rounded-xl border border-white/15 bg-white/[0.04] px-5 py-3 text-sm font-semibold text-slate-300 transition hover:border-cyan-300/50 hover:bg-white/[0.08]">Back</a>
+        <button type="submit" class="rounded-xl bg-white px-7 py-3 text-sm font-bold text-slate-950 shadow-xl shadow-cyan-300/10 transition hover:-translate-y-0.5 hover:bg-cyan-100">Continue to theme</button>
+      </div>
+    </form>
+  </div>
+</div>
+
+<script>
+(function () {
+  const draftRaw = sessionStorage.getItem('pptjet_draft_payload');
+  let draft = {};
+  try { draft = draftRaw ? JSON.parse(draftRaw) || {} : {}; } catch (e) {}
+  if (!draft.input_text) {
+    window.location.replace('{{ url_for("main.generate_page") }}');
+    return;
+  }
+
+  const previous = String(draft.slide_range || '');
+  if (previous) {
+    const prior = document.querySelector(`input[name="slide_range"][value="${previous}"]`);
+    if (prior) prior.checked = true;
+  }
+
+  document.getElementById('slideCountForm').addEventListener('submit', (event) => {
+    event.preventDefault();
+    const selected = document.querySelector('input[name="slide_range"]:checked');
+    if (!selected) return;
+    draft.slide_range = selected.value;
+    draft.slide_min = Number(selected.dataset.min);
+    draft.slide_max = Number(selected.dataset.max);
+    draft.num_slides = null;
+    sessionStorage.setItem('pptjet_draft_payload', JSON.stringify(draft));
+    const payload = {
+      title: draft.title || '',
+      subtitle: draft.subtitle || '',
+      presenter: draft.presenter || '',
+      date: draft.date || '',
+      input_text: draft.input_text || '',
+      num_slides: null,
+      slide_range: draft.slide_range || '',
+      slide_min: draft.slide_min || null,
+      slide_max: draft.slide_max || null,
+      generation_mode: 'guided',
+      include_images: draft.include_images !== false,
+      purpose: draft.purpose || '',
+      tone: draft.tone || '',
+      category: draft.category || '',
+      instructions: draft.instructions || ''
+    };
+    sessionStorage.setItem('pptjet_generate_payload', JSON.stringify(payload));
+    window.location.assign('{{ url_for("main.loading_page") }}');
+  });
+})();
+</script>
+{% endblock %}
