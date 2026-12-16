@@ -1,0 +1,31 @@
+{% macro answer_first() %}
+{% if content_page and content_page.answer %}
+<p class="content-answer">{{ content_page.answer }}</p>
+{% endif %}
+{% endmacro %}
+
+{% macro last_updated() %}
+{% if content_page and content_page.last_updated %}
+<p class="content-last-updated"><strong>Last updated:</strong> {{ content_page.last_updated }}</p>
+{% endif %}
+{% endmacro %}
+
+{% macro faq_jsonld() %}
+{% if content_page and content_page.faqs %}
+{% set ns = namespace(entities=[]) %}
+{% for faq in content_page.faqs %}
+{% set _ = ns.entities.append({'@type': 'Question', 'name': faq.q, 'acceptedAnswer': {'@type': 'Answer', 'text': faq.a}}) %}
+{% endfor %}
+<script type="application/ld+json">{{ {'@context': 'https://schema.org', '@type': 'FAQPage', 'mainEntity': ns.entities} | tojson }}</script>
+{% endif %}
+{% endmacro %}
+
+{% macro howto_jsonld() %}
+{% if content_page and content_page.steps %}
+{% set ns = namespace(steps=[]) %}
+{% for step in content_page.steps %}
+{% set _ = ns.steps.append({'@type': 'HowToStep', 'position': loop.index, 'name': step.name, 'text': step.text}) %}
+{% endfor %}
+<script type="application/ld+json">{{ {'@context': 'https://schema.org', '@type': 'HowTo', 'name': content_page.title, 'step': ns.steps} | tojson }}</script>
+{% endif %}
+{% endmacro %}

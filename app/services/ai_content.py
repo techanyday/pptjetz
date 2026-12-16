@@ -8,8 +8,10 @@ from app import db
 from app.models import LLMCall, Pricing
 import os
 import logging
+import re
 import uuid
 import requests
+from .content_synthesis import compose_image_caption
 
 
 MAX_TOKENS_DECK = int(os.getenv("MAX_TOKENS_DECK", "800"))
@@ -29,11 +31,171 @@ ENABLE_LLM_HARMONIZE = os.getenv("ENABLE_LLM_HARMONIZE", "1") == "1"
 ENABLE_LLM_QUALITY_ENHANCER = os.getenv("ENABLE_LLM_QUALITY_ENHANCER", "1") == "1"
 QUALITY_MAX_RETRIES = int(os.getenv("QUALITY_MAX_RETRIES", "2"))
 
-MIN_SLIDES = 13
-MAX_SLIDES = 15
+MIN_SLIDES = 16
+MAX_SLIDES = 18
 
 
 logger = logging.getLogger(__name__)
+
+
+def _clean_one_idea_topic_label(topic: str) -> str:
+    txt = re.sub(r"\s+", " ", str(topic or "")).strip(" ,.;:-")
+    if not txt:
+        return ""
+    txt = re.sub(
+        r"^(understanding|exploring|examining|introduction to|intro to|overview of|basics of|fundamentals of|key)\s+",
+        "",
+        txt,
+        flags=re.IGNORECASE,
+    )
+    return re.sub(r"\s+", " ", txt).strip(" ,.;:-")
+
+
+def _join_readable(parts: List[str]) -> str:
+    items = [re.sub(r"\s+", " ", str(p or "")).strip() for p in parts if str(p or "").strip()]
+    if not items:
+        return ""
+    if len(items) == 1:
+        return items[0]
+    if len(items) == 2:
+        return f"{items[0]} and {items[1]}"
+    return f"{', '.join(items[:-1])}, and {items[-1]}"
+
+
+def _limit_one_idea_text(txt: str, *, fallback_subject: str = "This topic", preserve_ai: bool = False) -> str:
+    clean = re.sub(r"\s+", " ", str(txt or "")).strip()
+    if not clean:
+        return ""
+    if len(clean) <= 230:
+        return clean
+
+    parts = [p.strip() for p in re.split(r"(?<=[.!?])\s+", clean) if p.strip()]
+    kept: List[str] = []
+    for part in parts:
+        candidate = " ".join(kept + [part]).strip()
+        if len(candidate) <= 230:
+            kept.append(part)
+        else:
+            break
+    if kept:
+        return " ".join(kept).strip()
+
+    # Only use generic fallback if preserve_ai is False
+    if not preserve_ai:
+        subject = re.sub(r"\s+", " ", str(fallback_subject or "This topic")).strip() or "This topic"
+        fallback = f"{subject} matters because it helps teams focus on high-value opportunities and make better decisions earlier."
+        if len(fallback) <= 230:
+            return fallback
+        trimmed = fallback[:230]
+        return (trimmed.rsplit(" ", 1)[0] or trimmed).rstrip(",.;:- ")
+    
+    # If preserve_ai is True, just truncate the original text
+    trimmed = clean[:230]
+    return (trimmed.rsplit(" ", 1)[0] or trimmed).rstrip(",.;:- ")
+
+
+def _summarize_one_idea_topics(agenda_topics: List[str] | None = None) -> str:
+    seen: set[str] = set()
+    cleaned: List[str] = []
+    for raw in agenda_topics or []:
+        label = _clean_one_idea_topic_label(raw)
+        if not label:
+            continue
+        key = label.lower()
+        if key in seen:
+            continue
+        seen.add(key)
+        cleaned.append(label)
+        if len(cleaned) >= 3:
+            break
+    return _join_readable(cleaned)
+
+
+def normalize_one_idea_headline(headline: str, *, deck_title: str = "", agenda_topics: List[str] | None = None) -> str:
+    head = re.sub(r"\s+", " ", str(headline or "")).strip()
+    deck = re.sub(r"\s+", " ", str(deck_title or "")).strip()
+    first_topic = ""
+    for raw in agenda_topics or []:
+        candidate = re.sub(r"\s+", " ", str(raw or "")).strip()
+        if candidate:
+            first_topic = candidate
+            break
+    if not head:
+        head = deck or first_topic or "Overview"
+    low = head.lower()
+    if deck:
+        first_low = first_topic.lower() if first_topic else ""
+        narrow_pattern = re.fullmatch(r"(understanding|exploring|examining|introduction to|intro to)\s+.+", low)
+        if (first_low and low == first_low and deck.lower() != first_low) or (narrow_pattern and "basic" in low):
+            head = deck
+    if len(head) > 140:
+        h_trim = head[:140]
+        head = (h_trim.rsplit(" ", 1)[0] or h_trim).rstrip(",.;:- ")
+    return head
+
+
+def compose_one_idea_intro_insight(subject: str, *, agenda_topics: List[str] | None = None) -> str:
+    anchor = re.sub(r"\s+", " ", str(subject or "")).strip() or "This topic"
+    topic_summary = _summarize_one_idea_topics(agenda_topics)
+    if topic_summary and len(anchor) <= 44 and len(topic_summary) <= 72:
+        txt = (
+            f"{anchor} matters because it can change how teams prioritize, decide, and execute. "
+            f"It connects {topic_summary} to show where the biggest opportunity is and what constraints still shape adoption."
+        )
+    else:
+        txt = (
+            f"{anchor} matters because it helps teams focus on the highest-value opportunities and make better decisions earlier. "
+            "The real advantage comes from knowing where it can deliver results first and what constraints will shape adoption."
+        )
+    return _limit_one_idea_text(txt, fallback_subject=anchor)
+
+
+def normalize_one_idea_explainer(headline: str, explainer: str, *, fallback_subject: str = "", agenda_topics: List[str] | None = None, preserve_ai: bool = False) -> str:
+    txt = re.sub(r"\s+", " ", str(explainer or "")).strip()
+    subject = re.sub(r"\s+", " ", str(fallback_subject or headline or "")).strip()
+    if not txt:
+        return ""
+
+    # If preserve_ai is True, only do basic cleanup without replacing with generic fallbacks
+    if preserve_ai:
+        # Just remove meta-phrases about the slide itself
+        low = txt.lower()
+        if low.startswith("this slide") or low.startswith("this presentation") or low.startswith("an overview of") or low.startswith("a summary of"):
+            # Remove the meta-phrase prefix
+            match = re.search(r"(?:this slide|this presentation|an overview of|a summary of)\s+(.+)", txt, flags=re.IGNORECASE)
+            if match:
+                txt = match.group(1).strip()
+        return _limit_one_idea_text(txt, fallback_subject=subject or headline or "This topic", preserve_ai=True)
+
+    low = txt.lower()
+    match = re.search(r"what\s+(.+?)\s+is,\s*why\s+it\s+matters", txt, flags=re.IGNORECASE)
+    if match:
+        subject = re.sub(r"\s+", " ", match.group(1)).strip() or subject
+
+    descriptive = (
+        low.startswith("an accessible summary of")
+        or low.startswith("a summary of")
+        or low.startswith("an overview of")
+        or low.startswith("overview of")
+        or low.startswith("this topic is about")
+        or low.startswith("this topic focuses on")
+        or low.startswith("this slide")
+        or low.startswith("this presentation")
+        or "what the idea is, why it matters" in low
+        or "what " in low and " why it matters" in low
+    )
+    thin = (
+        descriptive
+        or "improve how people work, make decisions, and create practical value" in low
+        or "reshape decisions, execution, and measurable business results" in low
+        or "change how teams work, decide, or deliver value in practice" in low
+        or len(re.findall(r"[A-Za-z0-9]+", txt)) < 14
+    )
+
+    if thin:
+        txt = compose_one_idea_intro_insight(subject or "This topic", agenda_topics=agenda_topics)
+
+    return _limit_one_idea_text(txt, fallback_subject=subject or headline or "This topic")
 
 
 def _attach_deck_id(slides: List[Dict[str, Any]], *, deck_id: str | None) -> List[Dict[str, Any]]:
@@ -454,6 +616,7 @@ def build_slide_type_plan(
         "before_after",
         "architecture",
         "roadmap",
+        "image",
     ]
     if allow_swot:
         optional.append("swot")
@@ -637,10 +800,10 @@ def enforce_slide_count_postprocess(
                     "title": ttl,
                     "content": {
                         "timeline": [
-                            {"label": "Phase 1", "description": "Define scope"},
-                            {"label": "Phase 2", "description": "Prepare rollout"},
-                            {"label": "Phase 3", "description": "Execute"},
-                            {"label": "Phase 4", "description": "Optimize"},
+                            {"label": "Assess current state", "description": "Define scope, needs, and success criteria."},
+                            {"label": "Design the approach", "description": "Prepare the operating model, resources, and rollout plan."},
+                            {"label": "Execute the plan", "description": "Deliver the work with clear ownership and feedback loops."},
+                            {"label": "Measure and improve", "description": "Review outcomes, address gaps, and scale what works."},
                         ]
                     },
                 }
@@ -702,10 +865,33 @@ def enforce_slide_count_postprocess(
             if t == "architecture":
                 return {
                     "type": "architecture",
-                    "title": ttl,
+                    "title": f"How {short_topic} Works",
                     "content": {
-                        "boxes": ["Input", "Processing", "Control", "Output"],
-                        "connections": ["Input -> Processing", "Processing -> Output"],
+                        "boxes": [
+                            {"label": "Signals and data", "description": f"Inputs from users, systems, and the operating environment"},
+                            {"label": "Intelligent processing", "description": f"Models interpret context and determine the next best action"},
+                            {"label": "Guardrails and control", "description": f"Policies, permissions, and human review manage risk"},
+                            {"label": "Business outcome", "description": f"The workflow delivers a measurable result for {short_topic}"},
+                        ],
+                        "connections": ["Signals and data -> Intelligent processing", "Intelligent processing -> Guardrails and control", "Guardrails and control -> Business outcome"],
+                    },
+                }
+            if t == "image":
+                image_titles = [
+                    short_topic,
+                    "Implementation Priorities",
+                    "Future Opportunities",
+                    "Operating Model Changes",
+                ]
+                image_title = image_titles[(idx - 1) % len(image_titles)]
+                return {
+                    "type": "image",
+                    "title": image_title,
+                    "content": {
+                        "query": short_topic,
+                        "layout": "split",
+                        "alt_text": short_topic,
+                        "caption": compose_image_caption(image_title, query=topic),
                     },
                 }
             if t == "pricing":
@@ -714,8 +900,8 @@ def enforce_slide_count_postprocess(
                     "title": ttl,
                     "content": {
                         "bullets": [
-                            "Option A: baseline scope and support",
-                            "Option B: expanded capability and service levels",
+                            "Current approach: baseline scope and support",
+                            "Expanded approach: broader capability and service levels",
                             "Tradeoffs: cost, speed, and operational complexity",
                             "Selection criteria aligned to team priorities",
                         ]
@@ -988,6 +1174,7 @@ def build_prompt(
                             "infographic",
                             "key_takeaways",
                             "impact_effort_matrix",
+                            "image",
                             "thank_you",
                         ],
                     },
@@ -1056,6 +1243,15 @@ def build_prompt(
                             "connections": {"type": "array"},
                             "plans": {"type": "array"},
                             "visual_hint": {"type": "string"},
+                            "image_query": {"type": "string"},
+                            "image_layout": {"type": "string"},
+                            "caption": {"type": "string"},
+                            "image_url": {"type": "string"},
+                            "source_url": {"type": "string"},
+                            "source_name": {"type": "string"},
+                            "creator": {"type": "string"},
+                            "license": {"type": "string"},
+                            "attribution": {"type": "string"},
                             "columns": {"type": "object"}
                         },
                     },
@@ -1074,8 +1270,23 @@ def build_prompt(
             "Matrix gating: Only use type impact_effort_matrix if input_text explicitly implies a 2x2 quadrant prioritization matrix (impact vs effort). If slide_type_plan contains impact_effort_matrix, you must populate all four quadrants with 3-5 items each. If slide_type_plan does NOT contain impact_effort_matrix, you must NOT output it.",
             "Bullets must be non-duplicative, 4–14 words, informative, and TOPIC-SPECIFIC. Avoid generic boilerplate such as 'leveraging X to improve KPIs'.",
             "Write executive-ready content: specific mechanisms, impacts, and tradeoffs. Avoid vague claims (e.g., 'critical', 'accelerated', 'important') unless you add a short 'because/so-what' clause.",
-            "For slides after the Agenda, prefer rich visual types (cards, comparison/table, infographic, timeline, roadmap, swot, risk_matrix, before_after, architecture) over plain bullets.",
+            "For slides after the Agenda, prefer rich visual types (cards, comparison/table, infographic, timeline, roadmap, swot, risk_matrix, before_after, architecture, image) over plain bullets.",
+            "Image slides must include content.image_query, content.image_layout, and content.caption as a complete paragraph (not bullet points). Use image slides only when a relevant real-world visual improves the narrative.",
+            "IMAGE SLIDE CAPTION: The content.caption must be a single coherent paragraph of 3-5 sentences (70-120 words) that explains the image context and relevance. Do NOT use bullet points or a list of separate points joined together.",
+            "IMAGE SLIDE CAPTION: Do NOT use content.bullets or content.points for image slides. Use ONLY content.caption as a paragraph.",
+            "IMAGE SLIDE CAPTION: Write in natural prose with proper sentences, not fragmented phrases or bullet-style points. The caption should be substantive and detailed, explaining the actual subject matter with specific context, mechanisms, or implications.",
+            "IMAGE SLIDE CAPTION: CRITICAL: Do NOT write a list of topics, headings, or keywords. The caption must be a continuous explanatory paragraph that describes HOW something works, WHY it matters, or WHAT relationships exist between components.",
+            "IMAGE SLIDE CAPTION: CRITICAL: Explain the subject matter as if writing a short encyclopedia entry or textbook paragraph. Focus on mechanisms, processes, causal relationships, or practical implications. Avoid enumerating features or listing subtopics.",
+            "IMAGE SLIDE CAPTION: CRITICAL: Example of BAD caption: 'AI agents include autonomous systems, decision-making capabilities, tool integration, and learning mechanisms. These enable various applications across industries.' (This is a topic list).",
+            "IMAGE SLIDE CAPTION: CRITICAL: Example of GOOD caption: 'AI agents operate autonomously by pursuing objectives through coordinated actions and tool use without human intervention. They break complex workflows into steps, adapt based on environmental feedback, and make intermediate decisions at each stage. This capability enables organizations to scale operations while maintaining consistency and reducing manual overhead in their processes.' (This explains HOW it works).",
+            "Title and one_idea slides may include content.visual with image_query and layout metadata for guaranteed visual treatment.",
             "Use type 'bullets' ONLY for the Agenda slide and as a last-resort fallback when no other slide type fits.",
+            "ONE_IDEA SLIDES: When type is 'one_idea', the slide must communicate a single central insight about the topic. Use content.headline for the insight statement and content.explainer for the explanation.",
+            "ONE_IDEA EXPLAINER: Provide a general overview of the topic and highlight ONE very important point that is central to understanding it. Do NOT just list benefits.",
+            "ONE_IDEA EXPLAINER: The explainer must be SPECIFIC to the actual topic. Do NOT use generic templates like 'helps teams focus on highest-value opportunities' or 'make better decisions earlier'.",
+            "ONE_IDEA EXPLAINER: Explain what the topic is fundamentally about and why it matters as a central concept (e.g., for cybersecurity, explain that it's about protecting systems from threats; for payroll, explain it's about accurate compensation management; for AI agents, explain autonomous goal-directed behavior).",
+            "ONE_IDEA EXPLAINER: Focus on the core essence or central thesis of the topic, not just practical benefits or applications.",
+            "ONE_IDEA EXPLAINER: Do NOT use phrases like 'matters because it helps teams focus on...' or similar generic benefit-focused patterns.",
             "COHERENCE & ORDER: All slides after the agenda MUST map to the agenda bullets in sequence (1 slide per agenda bullet; do not group multiple slides under one bullet).",
             "TITLE PARAPHRASING: Each mapped slide's TITLE must closely paraphrase its agenda bullet (share key terms); do not use generic labels.",
             "CONTENT ALIGNMENT: Each mapped slide's CONTENT (bullets/points/table cells) must elaborate the mapped agenda bullet and share key terms.",
@@ -1898,12 +2109,164 @@ def _json_dump(obj: Any) -> str:
     return json.dumps(obj, ensure_ascii=False)
 
 
+def _strip_code_fences(raw: str) -> str:
+    s = str(raw or "")
+    if "```" not in s:
+        return s.strip()
+    try:
+        lines = s.splitlines()
+        if not lines:
+            return s.strip()
+        if lines[0].lstrip().startswith("```"):
+            end = None
+            for i in range(1, len(lines)):
+                if lines[i].lstrip().startswith("```"):
+                    end = i
+                    break
+            if end is not None:
+                return "\n".join(lines[1:end]).strip()
+    except Exception:
+        pass
+    return s.strip()
+
+
+def _extract_first_json_array(raw: str) -> str | None:
+    s = str(raw or "")
+    start = s.find("[")
+    if start < 0:
+        return None
+    depth = 0
+    in_str = False
+    esc = False
+    for i in range(start, len(s)):
+        ch = s[i]
+        if in_str:
+            if esc:
+                esc = False
+            elif ch == "\\":
+                esc = True
+            elif ch == '"':
+                in_str = False
+            continue
+        if ch == '"':
+            in_str = True
+            continue
+        if ch == "[":
+            depth += 1
+        elif ch == "]":
+            depth -= 1
+            if depth == 0:
+                return s[start : i + 1].strip()
+    return None
+
+
+def _escape_control_chars_in_strings(raw: str) -> str:
+    s = str(raw or "")
+    out: list[str] = []
+    in_str = False
+    esc = False
+    for ch in s:
+        if in_str:
+            if esc:
+                out.append(ch)
+                esc = False
+                continue
+            if ch == "\\":
+                out.append(ch)
+                esc = True
+                continue
+            if ch == '"':
+                in_str = False
+                out.append(ch)
+                continue
+            if ch == "\n" or ch == "\r":
+                out.append("\\n")
+                continue
+            if ch == "\t":
+                out.append("\\t")
+                continue
+            out.append(ch)
+            continue
+        if ch == '"':
+            in_str = True
+            out.append(ch)
+            continue
+        out.append(ch)
+    return "".join(out)
+
+
+def _remove_trailing_commas(raw: str) -> str:
+    s = str(raw or "")
+    out: list[str] = []
+    in_str = False
+    esc = False
+    i = 0
+    n = len(s)
+    while i < n:
+        ch = s[i]
+        if in_str:
+            out.append(ch)
+            if esc:
+                esc = False
+            elif ch == "\\":
+                esc = True
+            elif ch == '"':
+                in_str = False
+            i += 1
+            continue
+        if ch == '"':
+            in_str = True
+            out.append(ch)
+            i += 1
+            continue
+        if ch == ",":
+            j = i + 1
+            while j < n and s[j] in " \t\r\n":
+                j += 1
+            if j < n and s[j] in "]}":
+                i += 1
+                continue
+        out.append(ch)
+        i += 1
+    return "".join(out)
+
+
 def _parse_json_array(raw: str) -> Tuple[List[Dict[str, Any]] | None, str | None]:
     import json
-    try:
-        data = json.loads(raw)
-    except Exception as exc:  # noqa: BLE001
-        return None, f"JSON parse error: {exc}"
+    raw0 = str(raw or "").strip()
+    candidates: list[str] = []
+    if raw0:
+        candidates.append(raw0)
+        fenced = _strip_code_fences(raw0)
+        if fenced and fenced != raw0:
+            candidates.append(fenced)
+        extracted = _extract_first_json_array(raw0) or _extract_first_json_array(fenced)
+        if extracted:
+            candidates.append(extracted)
+
+    last_exc: Exception | None = None
+    for cand in candidates:
+        try:
+            data = json.loads(cand)
+            last_exc = None
+            break
+        except Exception as exc:  # noqa: BLE001
+            last_exc = exc
+            try:
+                cand2 = cand.replace("\u201c", '"').replace("\u201d", '"').replace("\u2018", "'").replace("\u2019", "'")
+                cand2 = _escape_control_chars_in_strings(cand2)
+                cand2 = _remove_trailing_commas(cand2)
+                data = json.loads(cand2)
+                last_exc = None
+                break
+            except Exception as exc2:  # noqa: BLE001
+                last_exc = exc2
+                continue
+    else:
+        data = None
+
+    if last_exc is not None or data is None:
+        return None, f"JSON parse error: {last_exc}"
     if not isinstance(data, list):
         return None, "Top-level JSON must be an array"
     # Shallow sanitize items to ensure dicts
@@ -2187,6 +2550,48 @@ def derive_topic_comparison_table(*, deck_title: str, topic: str, input_text: st
         return None
 
 
+def _validate_one_idea_content(headline: str, explainer: str) -> bool:
+    """
+    Validate that One Idea content is not generic or repetitive.
+    Returns True if content passes validation, False otherwise.
+    """
+    if not explainer:
+        return False
+    
+    low = explainer.lower()
+    
+    # Check for known generic fallback phrases
+    generic_patterns = [
+        "matters because it helps teams focus on the highest-value opportunities",
+        "matters because it helps teams focus on high-value opportunities",
+        "make better decisions earlier",
+        "reshape decisions, execution, and measurable business results",
+        "improve how people work, make decisions, and create practical value",
+        "change how teams work, decide, or deliver value in practice",
+    ]
+    
+    for pattern in generic_patterns:
+        if pattern in low:
+            return False
+    
+    # Check if explainer is too short (less than 15 words)
+    word_count = len(re.findall(r"[A-Za-z0-9]+", explainer))
+    if word_count < 15:
+        return False
+    
+    # Check if explainer is just repeating the headline
+    headline_words = set(re.findall(r"[A-Za-z0-9]+", headline.lower()))
+    explainer_words = set(re.findall(r"[A-Za-z0-9]+", low))
+    
+    # If more than 70% of explainer words are in headline, it's likely just repetition
+    if headline_words and explainer_words:
+        overlap = len(headline_words & explainer_words) / len(explainer_words)
+        if overlap > 0.7:
+            return False
+    
+    return True
+
+
 def derive_one_idea_intro(
     *,
     deck_title: str,
@@ -2212,58 +2617,79 @@ def derive_one_idea_intro(
         "context": (input_text or "").strip(),
         "rules": [
             "Return ONLY a JSON object with keys 'headline' and 'explainer'.",
-            "Headline: a single clear statement of the core idea; at most 16 words.",
-            "Explainer: 1–2 sentences in simple language, at most 45 words total.",
+            "Headline: a presentation-level statement of the core idea; avoid using a single agenda item as the headline; at most 16 words.",
+            "Explainer: usually 2 compact sentences in simple language, about 35-60 words total.",
             "Do not mention the slide, deck, presentation, or bullets.",
-            "Describe the topic itself and its impact, not what the slide will cover.",
+            "Provide a general overview of the topic and highlight ONE very important point that is central to understanding it.",
+            "Focus on the core essence or central thesis of the topic, not just practical benefits or applications.",
+            "Do not use phrases like 'this slide explains', 'an overview of', or 'what X is, why it matters'.",
+            "Explain what the topic is fundamentally about and why it matters as a central concept.",
+            "CRITICAL: The explainer must be SPECIFIC to the actual topic. Do NOT use generic templates like 'helps teams focus on highest-value opportunities' or 'make better decisions earlier'.",
+            "CRITICAL: Do NOT just list benefits. Focus on the central insight or fundamental nature of the topic.",
+            "CRITICAL: For example: for cybersecurity, explain that it's fundamentally about protecting systems from unauthorized access; for payroll, explain it's about accurate and timely compensation; for AI agents, explain autonomous goal-directed behavior.",
+            "CRITICAL: Avoid vague business language unless it is genuinely relevant to the specific topic.",
             "No lists, numbering, or emojis.",
         ],
     }
-    try:
-        resp = client.chat.completions.create(
-            model=settings.CHATGPT_MODEL or "gpt-3.5-turbo",
-            messages=[
-                {
-                    "role": "system",
-                    "content": "You output ONLY a compact JSON object with keys 'headline' and 'explainer'; no prose or markdown.",
-                },
-                {"role": "user", "content": _json_dump(payload)},
-            ],
-            temperature=0.25,
-            max_tokens=MAX_TOKENS_ONE_IDEA_INTRO,
-        )
-        _log_llm_call(
-            resp=resp,
-            model=settings.CHATGPT_MODEL or "gpt-3.5-turbo",
-            route="derive_one_idea_intro",
-            deck_id=deck_id,
-            export_id=deck_id,
-            user_id=user_id,
-        )
-        import json
-        import re
-
-        raw = (resp.choices[0].message.content or "").strip()
-        obj = json.loads(raw)
-        if not isinstance(obj, dict):
+    
+    max_retries = 2
+    for attempt in range(max_retries + 1):
+        try:
+            resp = client.chat.completions.create(
+                model=settings.CHATGPT_MODEL or "gpt-3.5-turbo",
+                messages=[
+                    {
+                        "role": "system",
+                        "content": "You output ONLY a compact JSON object with keys 'headline' and 'explainer'; no prose or markdown.",
+                    },
+                    {"role": "user", "content": _json_dump(payload)},
+                ],
+                temperature=0.25,
+                max_tokens=MAX_TOKENS_ONE_IDEA_INTRO,
+            )
+            _log_llm_call(
+                resp=resp,
+                model=settings.CHATGPT_MODEL or "gpt-3.5-turbo",
+                route="derive_one_idea_intro",
+                deck_id=deck_id,
+                export_id=deck_id,
+                user_id=user_id,
+            )
+            import json
+            raw = (resp.choices[0].message.content or "").strip()
+            obj = json.loads(raw)
+            if not isinstance(obj, dict):
+                return None
+            headline = str(obj.get("headline") or "").strip()
+            explainer = str(obj.get("explainer") or "").strip()
+            if not headline and not explainer:
+                return None
+            
+            # Validate content quality
+            if not _validate_one_idea_content(headline, explainer):
+                if attempt < max_retries:
+                    # Add feedback for retry
+                    payload["feedback"] = "Previous attempt was too generic or repetitive. Be more specific to the actual topic."
+                    continue
+                # If all retries failed, return the last attempt anyway (better than nothing)
+            
+            headline = normalize_one_idea_headline(headline, deck_title=deck_title, agenda_topics=agenda_topics)
+            if explainer:
+                parts = re.split(r"(?<=[.!?])\s+", explainer.strip())
+                parts = [p for p in parts if p]
+                explainer = " ".join(parts[:2]).strip()
+                # Pass preserve_ai=True to avoid replacing AI-generated content with generic fallbacks
+                explainer = normalize_one_idea_explainer(headline, explainer, fallback_subject=deck_title, agenda_topics=agenda_topics, preserve_ai=True)
+            if headline and len(headline) > 140:
+                h_trim = headline[:140]
+                headline = (h_trim.rsplit(" ", 1)[0] or h_trim).rstrip(",.;:- ")
+            return {"headline": headline, "explainer": explainer}
+        except Exception:
+            if attempt < max_retries:
+                continue
             return None
-        headline = str(obj.get("headline") or "").strip()
-        explainer = str(obj.get("explainer") or "").strip()
-        if not headline and not explainer:
-            return None
-        if explainer:
-            parts = re.split(r"(?<=[.!?])\s+", explainer.strip())
-            parts = [p for p in parts if p]
-            explainer = " ".join(parts[:2]).strip()
-            if len(explainer) > 260:
-                e_trim = explainer[:260]
-                explainer = (e_trim.rsplit(" ", 1)[0] or e_trim).rstrip(",.;:- ") + "…"
-        if headline and len(headline) > 140:
-            h_trim = headline[:140]
-            headline = (h_trim.rsplit(" ", 1)[0] or h_trim).rstrip(",.;:- ")
-        return {"headline": headline, "explainer": explainer}
-    except Exception:
-        return None
+    
+    return None
 
 
 def _quality_issues(slides: List[Dict[str, Any]]) -> Tuple[List[str], List[str]]:
@@ -2729,7 +3155,7 @@ def _ai_rewrite_table_headers(client: Any, slides: List[Dict[str, Any]]) -> List
             return ("Current State", "Proposed Reforms")
         if any(k in text for k in ["covid", "pandemic", "crisis"]):
             return ("Pre-Crisis", "Post-Crisis")
-        return ("Option A", "Option B")  # safe, will be improved by later passes if possible
+        return ("Current approach", "Alternative approach")
     for s in slides:
         if s.get("type") != "table":
             continue

@@ -43,11 +43,36 @@ class Settings(BaseSettings):
     EDITORIAL_ENABLED: bool = False
     EDITORIAL_MODEL: str = "gpt-4o-mini"
 
-    # Managed KPI API (single global data source for KPI slides)
-    MANAGED_KPI_API_URL: str | None = None
-    MANAGED_KPI_API_KEY: str | None = None
-    MANAGED_KPI_API_AUTH_HEADER: str = "Authorization"
-    MANAGED_KPI_API_TIMEOUT_SECONDS: int = 12
+    # Guided engine: interactive outline -> approve -> build workflow.
+    # Single ON/OFF switch; all other GUIDED_* values are independent knobs.
+    GUIDED_ENGINE_ENABLED: bool = False
+    GUIDED_MODEL: str = "gpt-4o-mini"
+    GUIDED_REWRITE_MODEL: str = "gpt-4o-mini"
+    # Per-request budget for guided OpenAI calls. Large calls (the main
+    # planning call and a full-design-pass repair) can ask for up to 24000
+    # output tokens, so this needs real headroom; request_json() allows this
+    # up to its own internal safety ceiling regardless of this value.
+    GUIDED_TIMEOUT_SECONDS: int = 180
+    GUIDED_REWRITE_TIMEOUT_SECONDS: int = 60
+    GUIDED_REWRITE_MAX_PER_DECK: int = 30
+    GUIDED_MAX_SLIDES: int = 30
+    GUIDED_MIN_SLIDES: int = 10
+    # Which backend turns an APPROVED guided outline into the final .pptx:
+    #   "editorial"       (default) - OpenAI only plans content (titles, notes,
+    #                       fields) and picks a layout per slide from the same
+    #                       fixed, professionally designed layout catalog used
+    #                       by EDITORIAL_ENABLED; our deterministic editorial
+    #                       renderer/theme system does all visual rendering.
+    #                       Cheapest and most reliable option.
+    #   "declarative"     - legacy per-pixel declarative JSON design, executed
+    #                       by our own renderer in app/services/guided/design.py.
+    #   "code_interpreter" - hands the approved outline to OpenAI's hosted Code
+    #                       Interpreter tool, which writes and executes its own
+    #                       python-pptx script (the same mechanism chatgpt.com
+    #                       uses). Highest visual ceiling, but a pricier model
+    #                       tier, the code-interpreter tool charge, and only
+    #                       post-hoc (not element-by-element) validation.
+    GUIDED_BUILD_ENGINE: str = "editorial"
 
     # Comma-separated list of emails that have unlimited presentation units
     UNLIMITED_USERS: str | None = None

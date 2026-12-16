@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import ast
 import logging
 from pathlib import Path
 
@@ -27,21 +28,36 @@ def _frame(layout: str) -> tuple[float, float]:
 
 def _write_notes(slide, notes: str) -> None:
     try:
+        if isinstance(notes, dict):
+            notes = notes.get("notes") or notes.get("note") or ""
+        elif isinstance(notes, str) and notes.lstrip().startswith("{"):
+            try:
+                parsed = ast.literal_eval(notes)
+                if isinstance(parsed, dict):
+                    notes = parsed.get("notes") or parsed.get("note") or notes
+            except (SyntaxError, ValueError):
+                pass
         notes_slide = slide.notes_slide
-        notes_slide.notes_text_frame.text = notes
+        notes_slide.notes_text_frame.text = str(notes or "").strip()
     except Exception:
         # Notes support varies across python-pptx versions; never fail the deck
         # after the native slide content has been created.
         pass
 
 
-def build_editorial_pptx(deck_spec, out_path: str | os.PathLike[str], *, theme_name: str | None = None) -> str:
+def build_editorial_pptx(
+    deck_spec,
+    out_path: str | os.PathLike[str],
+    *,
+    theme_name: str | None = None,
+    theme: EditorialTheme | None = None,
+) -> str:
     prs = Presentation()
     prs.slide_width = 12192000
     prs.slide_height = 6858000
     blank = prs.slide_layouts[6]
     selected_theme = theme_name or getattr(deck_spec.style_guide, "theme_id", None) or "warm_editorial"
-    theme = EditorialTheme.from_name(selected_theme)
+    theme = theme or EditorialTheme.from_name(selected_theme)
     used_ids: set[str] = set()
     photo_count = 0
     photo_layout_count = 0

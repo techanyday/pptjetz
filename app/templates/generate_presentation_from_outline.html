@@ -7,6 +7,11 @@
 {% block tw_title %}Generate Presentation from Outline Using AI (Free){% endblock %}
 {% block tw_description %}Generate a presentation from an outline in minutes. Paste headings and bullet points, let AI refine the structure, and export an editable PowerPoint with PPTJet.{% endblock %}
 
+{% block head_extra %}
+{% from "_content_page_blocks.html" import faq_jsonld with context %}
+{{ faq_jsonld() }}
+{% endblock %}
+
 {% block content %}
 <div class="max-w-4xl mx-auto px-4 sm:px-6 lg:px-8">
   <article class="bg-white rounded-xl shadow-sm border border-gray-200 p-6 sm:p-10">

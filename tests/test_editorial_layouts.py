@@ -81,6 +81,26 @@ def _deck(layout):
     ).slides[0]
 
 
+def test_hub_spoke_top_card_does_not_overlap_title():
+    """Regression: the top spoke card previously sat at y~0.53in, directly
+    overlapping the title text (rendered at y=0.62-1.20in with a rule at
+    y=1.30in), obscuring the slide title. The ring must clear the title."""
+    theme = EditorialTheme()
+    prs = Presentation()
+    slide = prs.slides.add_slide(prs.slide_layouts[6])
+    render_editorial_slide(slide, _deck("hub_spoke"), theme=theme)
+    shapes_by_name = {shape.name: shape for shape in slide.shapes}
+    title = shapes_by_name["action_title"]
+    title_bottom_in = (title.top + title.height) / 914400
+    # spoke_0 is the top-most node in the ring (angle=-pi/2, first index).
+    top_spoke = shapes_by_name["spoke_0"]
+    top_spoke_top_in = top_spoke.top / 914400
+    assert top_spoke_top_in > title_bottom_in, (
+        f"hub_spoke top card (top={top_spoke_top_in:.2f}in) overlaps the title "
+        f"(bottom={title_bottom_in:.2f}in)"
+    )
+
+
 def test_every_editorial_layout_renders_native_shapes():
     theme = EditorialTheme()
     assert contrast_ratio(theme.ink, theme.background) >= 4.5

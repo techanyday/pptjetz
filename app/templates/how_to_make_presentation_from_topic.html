@@ -1,0 +1,104 @@
+{% extends "base.html" %}
+
+{% block title %}How to Make a Presentation from a Topic in 2 Minutes | PPTJet{% endblock %}
+{% block description %}Make a presentation from a topic in about two minutes with PPTJet. Enter a clear topic, generate the slide structure, review the draft, and export an editable .pptx.{% endblock %}
+{% block og_title %}How to Make a Presentation from a Topic in 2 Minutes{% endblock %}
+{% block og_description %}Turn a topic into an editable .pptx presentation fast: enter the topic, choose the structure, generate, review, and export.{% endblock %}
+{% block tw_title %}How to Make a Presentation from a Topic in 2 Minutes{% endblock %}
+{% block tw_description %}Turn a topic into an editable .pptx presentation fast with PPTJet.{% endblock %}
+
+{% block head_extra %}
+{% from "_content_page_blocks.html" import faq_jsonld, howto_jsonld with context %}
+{{ howto_jsonld() }}
+{{ faq_jsonld() }}
+{% endblock %}
+
+{% block content %}
+<main class="max-w-6xl mx-auto px-4 sm:px-6 lg:px-8 py-8 sm:py-10">
+  <article class="space-y-10">
+    <section class="relative overflow-hidden rounded-3xl bg-gradient-to-br from-slate-950 via-indigo-950 to-blue-900 text-white shadow-2xl">
+      <div class="absolute -top-16 -right-16 h-56 w-56 rounded-full bg-blue-400 opacity-20 blur-3xl"></div>
+      <div class="absolute bottom-0 left-0 h-40 w-40 rounded-full bg-cyan-300 opacity-10 blur-3xl"></div>
+      <div class="relative grid grid-cols-1 gap-10 p-8 sm:p-10 lg:grid-cols-2 lg:p-12">
+        <div>
+          <div class="inline-flex items-center rounded-full border border-white/20 bg-white/10 px-4 py-2 text-sm font-medium text-blue-100">Topic to deck in minutes</div>
+          <h1 class="mt-6 text-4xl font-extrabold leading-tight sm:text-5xl">How to make a presentation from a topic in 2 minutes</h1>
+          <p class="mt-5 text-lg text-slate-200">You do not need a perfect outline to start. Give PPTJet a clear topic, let it build the slide structure, then spend your time on the parts that need your judgment: the key points, evidence, and final wording.</p>
+          <div class="mt-8 flex flex-col gap-3 sm:flex-row">
+            <a href="{{ url_for('main.generate_page') }}" class="inline-flex items-center justify-center rounded-xl bg-white px-6 py-3 font-semibold text-slate-900 hover:bg-slate-100">Start from a topic</a>
+            <a href="{{ url_for('main.presentation_outline_generator_page') }}" class="inline-flex items-center justify-center rounded-xl border border-white/20 px-6 py-3 font-semibold text-white hover:bg-white/10">Build an outline first</a>
+          </div>
+          <div class="mt-8 grid grid-cols-1 gap-3 sm:grid-cols-3 text-sm">
+            <div class="rounded-2xl border border-white/10 bg-white/10 p-4"><div class="text-2xl font-bold text-white">Fast</div><div class="mt-1 text-slate-200">first draft in minutes, not hours</div></div>
+            <div class="rounded-2xl border border-white/10 bg-white/10 p-4"><div class="text-2xl font-bold text-white">Editable</div><div class="mt-1 text-slate-200">export a real .pptx for PowerPoint</div></div>
+            <div class="rounded-2xl border border-white/10 bg-white/10 p-4"><div class="text-2xl font-bold text-white">Free</div><div class="mt-1 text-slate-200">no sign-in required to start</div></div>
+          </div>
+        </div>
+        <div class="rounded-3xl border border-white/10 bg-white/10 p-5 backdrop-blur-sm">
+          <div class="rounded-2xl bg-white p-4 shadow-xl">
+            <img src="{{ url_for('static', filename='images/visual_proof/slide2.png') }}?v=4" alt="Presentation slide preview" class="w-full rounded-xl border border-slate-200">
+          </div>
+          <div class="mt-5 rounded-2xl border border-white/10 bg-slate-900/60 p-5">
+            <div class="text-sm font-semibold text-white">Best results come from a specific topic</div>
+            <p class="mt-2 text-sm text-slate-300">Instead of "marketing," try "Q3 marketing update for a B2B SaaS team." Specific inputs produce clearer slide titles and better structure.</p>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section class="rounded-3xl border border-slate-200 bg-white p-8 shadow-sm">
+      <h2 class="text-2xl font-bold text-slate-900">The 2-minute workflow</h2>
+      <ol class="mt-6 space-y-4">
+        {% for step in content_page.steps %}
+        <li class="rounded-2xl border border-slate-200 p-5">
+          <div class="font-semibold text-slate-900">{{ loop.index }}. {{ step.name }}</div>
+          <p class="mt-2 text-slate-600">{{ step.text }}</p>
+        </li>
+        {% endfor %}
+      </ol>
+    </section>
+
+    <section class="grid grid-cols-1 gap-6 lg:grid-cols-2">
+      <div class="rounded-3xl border border-slate-200 bg-white p-8 shadow-sm">
+        <h2 class="text-2xl font-bold text-slate-900">What to include in your topic</h2>
+        <ul class="mt-5 list-disc space-y-3 pl-6 text-slate-700">
+          <li><strong>Audience:</strong> who will watch or read the deck?</li>
+          <li><strong>Goal:</strong> inform, persuade, update, teach, or decide?</li>
+          <li><strong>Key points:</strong> the 3-5 ideas the deck must cover.</li>
+          <li><strong>Constraints:</strong> slide count, tone, deadline, or required sections.</li>
+        </ul>
+      </div>
+      <div class="rounded-3xl border border-slate-200 bg-slate-950 p-8 text-white shadow-sm">
+        <h2 class="text-2xl font-bold">What not to skip</h2>
+        <div class="mt-5 space-y-4 text-slate-200">
+          <p><strong>Check the order.</strong> A generated deck is a draft; make sure the story flows before you polish wording.</p>
+          <p><strong>Verify claims.</strong> Replace generic statements with your real numbers, examples, and sources.</p>
+          <p><strong>Keep the ending clear.</strong> The last slide should tell the audience what to remember or do next.</p>
+        </div>
+      </div>
+    </section>
+
+    <section class="rounded-3xl border border-slate-200 bg-white p-8 shadow-sm" aria-labelledby="faq">
+      <h2 id="faq" class="text-3xl font-bold text-slate-900">FAQ</h2>
+      <dl class="mt-6 space-y-4">
+        {% for faq in content_page.faqs %}
+        <div class="rounded-2xl border border-slate-200 p-5">
+          <dt class="text-lg font-semibold text-slate-900">{{ faq.q }}</dt>
+          <dd class="mt-2 text-slate-600">{{ faq.a }}</dd>
+        </div>
+        {% endfor %}
+      </dl>
+    </section>
+
+    <section class="rounded-3xl bg-blue-600 p-8 text-white shadow-xl">
+      <div class="flex flex-col gap-5 lg:flex-row lg:items-center lg:justify-between">
+        <div class="max-w-2xl">
+          <h2 class="text-3xl font-bold">Ready to turn your topic into a deck?</h2>
+          <p class="mt-3 text-blue-100">Generate the first draft now, then edit the .pptx until it sounds like you.</p>
+        </div>
+        <a href="{{ url_for('main.generate_page') }}" class="inline-flex items-center justify-center rounded-xl bg-white px-6 py-3 font-semibold text-blue-700 hover:bg-blue-50">Start creating for free</a>
+      </div>
+    </section>
+  </article>
+</main>
+{% endblock %}

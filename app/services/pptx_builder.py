@@ -12,11 +12,14 @@ import colorsys
 import hashlib
 from pptx import Presentation  # type: ignore
 from pptx.util import Inches, Pt
-from .content_synthesis import synthesize_key_concepts, is_placeholder, BANNED
+from .content_synthesis import synthesize_key_concepts, is_placeholder, BANNED, compose_image_caption
+from .ai_content import normalize_one_idea_explainer, normalize_one_idea_headline, compose_one_idea_intro_insight
+from .stock_images import resolve_stock_image
 from pptx.enum.text import PP_ALIGN, MSO_AUTO_SIZE, MSO_ANCHOR  # type: ignore
 from pptx.enum.shapes import MSO_AUTO_SHAPE_TYPE as MsoShape, MSO_CONNECTOR_TYPE  # type: ignore
 from pptx.enum.dml import MSO_LINE_DASH_STYLE  # type: ignore
 from pptx.dml.color import RGBColor  # type: ignore
+from PIL import Image
 from .slide6_takeaways_chevrons import render_takeaways_chevrons
 
 SLIDE_W_IN = 13.333
@@ -207,7 +210,7 @@ def _choose_impact_map_variant(*, content: Dict[str, Any] | None, has_roles: boo
     }
     forced = variant_map.get(raw_variant)
 
-    pool: List[str] = ["classic", "pyramid", "two_sided"]
+    pool: List[str] = ["classic", "radial", "pyramid", "two_sided"]
     if has_roles:
         pool.append("swimlane")
 
@@ -329,6 +332,116 @@ def _split_head_tail(txt: str) -> Tuple[str, str]:
     return head, tail
 
 
+def _extract_head_tail_any(
+    item: Any,
+    *,
+    head_keys: Tuple[str, ...] = ("title", "heading", "header", "label", "name", "step"),
+    tail_keys: Tuple[str, ...] = ("description", "body", "desc", "details", "detail", "text"),
+) -> Tuple[str, str]:
+    def _is_bad_fragment(txt: str) -> bool:
+        t = str(txt or "").strip().lower()
+        if not t:
+            return False
+        if t.startswith("{") or t.startswith("["):
+            return True
+        for k in set(head_keys + tail_keys):
+            if f"'{k}'" in t or f'"{k}"' in t:
+                return True
+        return False
+
+    def _normalize_quotes(s: str) -> str:
+        return (
+            str(s or "")
+            .replace("“", '"')
+            .replace("”", '"')
+            .replace("’", "'")
+            .replace("‘", "'")
+        )
+
+    def _from_dict(d: Dict[str, Any]) -> Tuple[str, str]:
+        h = ""
+        t = ""
+        for k in head_keys:
+            if d.get(k):
+                h = str(d.get(k) or "").strip()
+                break
+        for k in tail_keys:
+            if d.get(k):
+                t = str(d.get(k) or "").strip()
+                break
+        return h, t
+
+    if isinstance(item, dict):
+        head, tail = _from_dict(item)
+        if head and (not _is_bad_fragment(head)) and (not _is_bad_fragment(tail)):
+            return head, tail
+        item = str(item)
+
+    if isinstance(item, str):
+        s = _normalize_quotes(item.strip())
+        keys_blob = " ".join(set(head_keys + tail_keys)).lower()
+        if s.startswith("{") and any(k in s.lower() for k in keys_blob.split()):
+            try:
+                parsed = json.loads(s)
+                if isinstance(parsed, dict):
+                    h, t = _from_dict(parsed)
+                    if h and not _is_bad_fragment(h):
+                        return h, t
+            except Exception:
+                pass
+            try:
+                parsed2 = ast.literal_eval(s)
+                if isinstance(parsed2, dict):
+                    h, t = _from_dict(parsed2)
+                    if h and not _is_bad_fragment(h):
+                        return h, t
+            except Exception:
+                pass
+
+            m_h = re.search(
+                r"(?:'header'|\"header\"|'heading'|\"heading\"|'title'|\"title\"|'label'|\"label\")\s*(?::\s*)?(?:'([^']+)'|\"([^\"]+)\")",
+                s,
+                flags=re.S,
+            )
+            if not m_h:
+                m_h = re.search(
+                    r"(?:'header'|\"header\"|'heading'|\"heading\"|'title'|\"title\"|'label'|\"label\")[\s,]+(?:'([^']+)'|\"([^\"]+)\")",
+                    s,
+                    flags=re.S,
+                )
+            m_t = re.search(
+                r"(?:'body'|\"body\"|'description'|\"description\"|'desc'|\"desc\"|'details'|\"details\")\s*(?::\s*)?(?:'([^']+)'|\"([^\"]+)\")",
+                s,
+                flags=re.S,
+            )
+            if not m_t:
+                m_t = re.search(
+                    r"(?:'body'|\"body\"|'description'|\"description\"|'desc'|\"desc\"|'details'|\"details\")[\s,]+(?:'([^']+)'|\"([^\"]+)\")",
+                    s,
+                    flags=re.S,
+                )
+            h = str((m_h.group(1) or m_h.group(2)) if m_h else "").strip()
+            t = str((m_t.group(1) or m_t.group(2)) if m_t else "").strip()
+            if h and not _is_bad_fragment(h):
+                return h, t
+
+        head, tail = _split_head_tail(s)
+        return (head or s).strip(), (tail or "").strip()
+
+    s_other = str(item or "").strip()
+    if not s_other:
+        return "", ""
+    head, tail = _split_head_tail(s_other)
+    return (head or s_other).strip(), (tail or "").strip()
+
+
+def _render_item_text(item: Any) -> str:
+    head, tail = _extract_head_tail_any(item)
+    if head and tail:
+        return f"{head} — {tail}"
+    return (head or tail or "").strip()
+
+
 def _add_bullets(
     slide,
     x,
@@ -354,7 +467,13 @@ def _add_bullets(
     and colors. The `color` parameter is used for both bullet markers and
     body text so bullets never fall back to random theme defaults.
     """
-    items = [str(s).strip() for s in (bullets or []) if str(s).strip()]
+    items: List[str] = []
+    for s in (bullets or []):
+        head, tail = _extract_head_tail_any(s)
+        txt = f"{head} — {tail}" if head and tail else (head or tail)
+        txt = str(txt or "").strip()
+        if txt:
+            items.append(txt)
     while len(items) < min_items:
         items.append(synth_fill)
 
@@ -462,40 +581,19 @@ def _clean_agenda_items(items: List[str], limit: int = 32) -> List[str]:
             break
     return out
 
+
+def _shorten(txt: str, max_chars: int) -> str:
+    t = str(txt or "").strip()
+    if len(t) <= max_chars:
+        return t
+    if max_chars <= 1:
+        return t[:max_chars]
+    return t[: max_chars - 1].rstrip() + "…"
+
 def _clean_agenda_items_any(items: List[Any], limit: int = 32) -> List[Any]:
     seen = set()
     out: List[Any] = []
     for it in items or []:
-        # Preserve structured agenda items. Some upstream flows can stringify dicts;
-        # normalize those back into dicts so title/description extraction is reliable.
-        try:
-            if isinstance(it, str):
-                s = it.strip()
-                if s.startswith("{") and ("title" in s or "description" in s):
-                    s_norm = (
-                        s.replace("“", '"')
-                        .replace("”", '"')
-                        .replace("’", "'")
-                        .replace("‘", "'")
-                    )
-                    probe = s_norm
-                    if "}" in probe:
-                        probe = probe[: probe.rfind("}") + 1]
-                    try:
-                        import ast as _ast
-
-                        obj = _ast.literal_eval(probe)
-                        if isinstance(obj, dict):
-                            it = obj
-                    except Exception:
-                        try:
-                            obj2 = json.loads(probe)
-                            if isinstance(obj2, dict):
-                                it = obj2
-                        except Exception:
-                            pass
-        except Exception:
-            pass
         head_txt, _tail_txt = _agenda_head_desc(it)
         t = str(head_txt or "").strip()
         if not t or t.lower() in {"tbd", "-", "•"}:
@@ -504,7 +602,11 @@ def _clean_agenda_items_any(items: List[Any], limit: int = 32) -> List[Any]:
         if lo in seen:
             continue
         seen.add(lo)
-        out.append(it)
+        tail_txt = str(_tail_txt or "").strip()
+        canonical: Dict[str, str] = {"title": t}
+        if tail_txt:
+            canonical["description"] = tail_txt
+        out.append(canonical)
         if len(out) >= limit:
             break
     return out
@@ -545,128 +647,73 @@ def _agenda_subtitle(slide, y_in: float, subtitle: str, *, pal: Dict[str, Tuple[
     )
     return 0.45
 
+
+def _normalize_agenda_item(item: Any) -> Dict[str, str]:
+    import ast
+    import json as _json
+    import re as _re
+
+    if isinstance(item, dict):
+        title = item.get("title") or item.get("label") or item.get("heading") or ""
+        desc = item.get("description") or item.get("desc") or item.get("details") or item.get("text") or ""
+
+        if isinstance(title, str) and ("'title'" in title or '"title"' in title):
+            nested = _normalize_agenda_item(title)
+            if nested.get("title"):
+                return nested
+
+        return {
+            "title": str(title).strip(),
+            "description": str(desc).strip(),
+        }
+
+    if isinstance(item, str):
+        s = item.strip()
+
+        if s.startswith("{") and ("title" in s or "description" in s):
+            try:
+                parsed = ast.literal_eval(s)
+                if isinstance(parsed, dict):
+                    return _normalize_agenda_item(parsed)
+            except Exception:
+                pass
+
+            try:
+                parsed = _json.loads(s)
+                if isinstance(parsed, dict):
+                    return _normalize_agenda_item(parsed)
+            except Exception:
+                pass
+
+            title_match = _re.search(r"['\"]title['\"]\s*:\s*['\"]([^'\"]+)['\"]", s)
+            desc_match = _re.search(r"['\"]description['\"]\s*:\s*['\"]([^'\"]+)['\"]", s)
+
+            return {
+                "title": title_match.group(1).strip() if title_match else "",
+                "description": desc_match.group(1).strip() if desc_match else "",
+            }
+
+        return {"title": s, "description": ""}
+
+    return {"title": str(item).strip(), "description": ""}
+
+
 def _agenda_head_desc(item: Any) -> Tuple[str, str]:
-    try:
-        if isinstance(item, dict):
-            head_txt = str(item.get("title") or item.get("label") or item.get("heading") or "").strip()
-            tail_txt = str(item.get("description") or item.get("details") or item.get("text") or "").strip()
-            if head_txt:
-                tail_txt = str(tail_txt or "").strip()
-                if tail_txt and not re.search(r"[A-Za-z0-9]", tail_txt):
-                    tail_txt = ""
-                return head_txt, _shorten(tail_txt, 96) if tail_txt else ""
-    except Exception:
-        pass
+    normalized = _normalize_agenda_item(item)
+    title = str(normalized.get("title", "")).strip()
+    desc = str(normalized.get("description", "")).strip()
 
-    # If the agenda item is a dict-like string (common when upstream JSON/dicts
-    # are stringified), attempt to parse it and re-run extraction.
-    try:
-        txt_probe = str(item or "").strip()
-        # Normalize smart quotes so dict-like strings are parseable and match regex patterns.
-        txt_probe = (
-            txt_probe.replace("“", '"')
-            .replace("”", '"')
-            .replace("’", "'")
-            .replace("‘", "'")
-        )
-        # Be tolerant of dict-like strings that may have extra characters or not strictly end with '}'.
-        # Try to isolate the first JSON/dict object and parse it.
-        if txt_probe.startswith("{") and ("title" in txt_probe or "description" in txt_probe):
-            import ast as _ast
-            probe = txt_probe
-            if "}" in probe:
-                probe = probe[: probe.rfind("}") + 1]
-            try:
-                obj = _ast.literal_eval(probe)
-                if isinstance(obj, dict):
-                    return _agenda_head_desc(obj)
-            except Exception:
-                pass
-            try:
-                obj2 = json.loads(probe)
-                if isinstance(obj2, dict):
-                    return _agenda_head_desc(obj2)
-            except Exception:
-                pass
+    bad_fragments = ["{'title'", '{"title"', "'title'", '"title"', "{title"]
+    if title in bad_fragments or title.startswith("{'title") or title.startswith('{"title'):
+        title = ""
 
-            # Regex fallback for cases where the string is almost-a-dict but not parseable
-            # (e.g., mixed quotes/formatting). This prevents placeholder-looking output.
-            try:
-                m_title = re.search(r"(?:'title'|\"title\")\s*:\s*(?:'([^']+)'|\"([^\"]+)\")", probe)
-                if not m_title:
-                    # Handle malformed key/value where ':' is missing after the title key.
-                    m_title = re.search(r"(?:'title'|\"title\")\s*(?:,|\s)+\s*(?:'([^']+)'|\"([^\"]+)\")", probe)
+    if desc.startswith("{") and ("title" in desc or "description" in desc):
+        nested = _normalize_agenda_item(desc)
+        if nested.get("title"):
+            title = str(nested.get("title", "")).strip()
+            desc = str(nested.get("description", "")).strip()
 
-                m_desc = re.search(r"(?:'description'|\"description\")\s*:\s*(?:'([^']+)'|\"([^\"]+)\")", probe)
-                if not m_desc:
-                    m_desc = re.search(r"(?:'desc'|\"desc\")\s*:\s*(?:'([^']+)'|\"([^\"]+)\")", probe)
-
-                title_val = (m_title.group(1) or m_title.group(2)) if m_title else ""
-                desc_val = (m_desc.group(1) or m_desc.group(2)) if m_desc else ""
-                title_val = str(title_val or "").strip()
-                desc_val = str(desc_val or "").strip()
-                if title_val:
-                    if desc_val and not re.search(r"[A-Za-z0-9]", desc_val):
-                        desc_val = ""
-                    return title_val, _shorten(desc_val, 96) if desc_val else ""
-            except Exception:
-                pass
-    except Exception:
-        pass
-
-    txt = str(item or "").strip()
-    if not txt:
-        return "", ""
-    head, tail = _split_head_tail(txt)
-    head_txt = (head or txt).strip()
-    tail_txt = (tail or "").strip()
-
-    if tail_txt:
-        tail_words = re.findall(r"[A-Za-z0-9]+", tail_txt)
-        if len(tail_words) <= 1 or len(tail_txt) < 10:
-            head_txt = (head_txt + " " + tail_txt).strip()
-            tail_txt = ""
-    try:
-        tail_txt = str(tail_txt or "").strip()
-        if tail_txt and not re.search(r"[A-Za-z0-9]", tail_txt):
-            tail_txt = ""
-        tail_txt = _shorten(tail_txt, 96) if tail_txt else ""
-    except Exception:
-        tail_txt = tail_txt or ""
-
-    # Final guard: if the "headline" looks like a dict key placeholder, attempt to extract a real title.
-    head_probe = str(head_txt or "").strip()
-    if (
-        head_probe in {"{'title'", '{"title"', "{title"}
-        or head_probe.startswith("{'title")
-        or head_probe.startswith('{"title')
-    ):
-        try:
-            s0 = str(item or "").strip()
-            s0 = (
-                s0.replace("“", '"')
-                .replace("”", '"')
-                .replace("’", "'")
-                .replace("‘", "'")
-            )
-            m_title2 = re.search(r"(?:'title'|\"title\")\s*:\s*(?:'([^']+)'|\"([^\"]+)\")", s0)
-            if not m_title2:
-                m_title2 = re.search(r"(?:'title'|\"title\")\s*(?:,|\s)+\s*(?:'([^']+)'|\"([^\"]+)\")", s0)
-
-            m_desc2 = re.search(r"(?:'description'|\"description\")\s*:\s*(?:'([^']+)'|\"([^\"]+)\")", s0)
-            if not m_desc2:
-                m_desc2 = re.search(r"(?:'desc'|\"desc\")\s*:\s*(?:'([^']+)'|\"([^\"]+)\")", s0)
-            title2 = (m_title2.group(1) or m_title2.group(2)) if m_title2 else ""
-            desc2 = (m_desc2.group(1) or m_desc2.group(2)) if m_desc2 else ""
-            title2 = str(title2 or "").strip()
-            desc2 = str(desc2 or "").strip()
-            if title2:
-                if desc2 and not re.search(r"[A-Za-z0-9]", desc2):
-                    desc2 = ""
-                return title2, _shorten(desc2, 96) if desc2 else ""
-        except Exception:
-            pass
-    return head_txt, tail_txt
+    return title, _shorten(desc, 96) if desc else ""
 
 def _agenda_step_colors(pal: Dict[str, Tuple[int, int, int]]) -> List[Tuple[int, int, int]]:
     base_primary = pal.get("primary", (59, 130, 246))
@@ -1278,9 +1325,11 @@ def _render_agenda_numbered_rules(slide, items: List[Any], *, pal: Dict[str, Tup
                 auto_fit=True,
             )
 
+            underline_y = y + row_h - 0.10
+
             if tail_txt:
                 tail_y = head_y + head_h + 0.04
-                tail_h = max(0.28, row_h - (tail_y - y) - 0.12)
+                tail_h = max(0.28, underline_y - tail_y - 0.08)
                 _add_textbox(
                     slide,
                     text_x,
@@ -1293,11 +1342,6 @@ def _render_agenda_numbered_rules(slide, items: List[Any], *, pal: Dict[str, Tup
                     word_wrap=True,
                     auto_fit=True,
                 )
-
-            if tail_txt:
-                underline_y = y + row_h - 0.10
-            else:
-                underline_y = head_y + head_h + 0.04
             underline = slide.shapes.add_shape(
                 MsoShape.RECTANGLE,
                 Inches(text_x),
@@ -1309,6 +1353,168 @@ def _render_agenda_numbered_rules(slide, items: List[Any], *, pal: Dict[str, Tup
             underline.line.fill.background()
 
             y += row_h + row_gap
+
+
+def _render_agenda_numbered_grid(slide, items: List[Any], *, pal: Dict[str, Tuple[int, int, int]], title: str = "Agenda", subtitle: str | None = None) -> None:
+    cleaned = _clean_agenda_items_any(list(items or []), limit=12)
+    if not cleaned:
+        cleaned = [
+            {"title": "Introduction", "description": "Setting the stage for today's discussion."},
+            {"title": "Market Overview", "description": "Current trends and market landscape."},
+            {"title": "Our Strategy", "description": "Our approach and strategic priorities."},
+            {"title": "Solutions", "description": "How our solutions address key challenges."},
+            {"title": "Case Study", "description": "Real-world example and impact."},
+            {"title": "Next Steps", "description": "What's next and how we move forward."},
+        ]
+
+    # Reference layout is 2x3, no standalone left item.
+    grid_items = cleaned[:6]
+    n = min(6, max(4, len(grid_items)))
+    grid_items = grid_items[:n]
+
+    bg_rgb = pal.get("bg", (255, 255, 255))
+    text_col = pal.get("text", (15, 23, 42))
+    muted = pal.get("muted", text_col)
+    is_dark_bg = _is_dark_rgb(bg_rgb)
+
+    title_txt = (title or "Agenda").strip() or "Agenda"
+    left_x = 0.85
+    left_w = 4.85
+    _add_textbox(
+        slide,
+        left_x,
+        0.75,
+        left_w,
+        1.05,
+        title_txt,
+        font_size_pt=56,
+        bold=True,
+        color=text_col,
+        align="left",
+        word_wrap=False,
+        auto_fit=True,
+    )
+
+    cols = 2
+    rows = (n + cols - 1) // cols
+
+    # Grid placement: centered vertically with safe bottom padding.
+    grid_left = 4.65
+    top_min = 1.15
+    right_pad = 0.90
+    bottom_pad = 1.10
+    col_gap = 0.95
+    row_gap = 0.62
+    avail_w = SLIDE_W_IN - grid_left - right_pad
+    avail_h = SLIDE_H_IN - bottom_pad - top_min
+
+    cell_w = (avail_w - col_gap) / 2.0
+    cell_h = max(1.60, min(1.90, (avail_h - (rows - 1) * row_gap) / max(1, rows)))
+    grid_h = rows * cell_h + (rows - 1) * row_gap
+    top = top_min + max(0.0, (avail_h - grid_h) / 2.0)
+
+    # Use a high-contrast, reference-like accent set (prevents washed-out gray numbers)
+    STEP_COLS = [
+        (242, 109, 39),   # orange
+        (18, 94, 171),    # blue
+        (221, 61, 44),    # red
+        (245, 167, 35),   # yellow
+        (118, 176, 65),   # green
+        (24, 184, 199),   # teal
+    ]
+
+    def _ensure_visible(rgb: Tuple[int, int, int]) -> Tuple[int, int, int]:
+        r, g, b = rgb
+        lum = 0.2126 * r + 0.7152 * g + 0.0722 * b
+        br, bgc, bb = bg_rgb
+        lum_bg = 0.2126 * br + 0.7152 * bgc + 0.0722 * bb
+        if abs(lum - lum_bg) < 24:
+            return _shade(rgb, 34 if is_dark_bg else -34)
+        return rgb
+
+    num_w = 1.05
+    rule_w = 0.03
+    pad_x = 0.18
+
+    for i, raw in enumerate(grid_items, start=1):
+        c_idx = (i - 1) % cols
+        r_idx = (i - 1) // cols
+        x = grid_left + c_idx * (cell_w + col_gap)
+        y = top + r_idx * (cell_h + row_gap)
+
+        head_txt, tail_txt = _agenda_head_desc(raw)
+        accent = _ensure_visible(STEP_COLS[(i - 1) % len(STEP_COLS)])
+
+        # Big number (inline with text, like the reference)
+        num_tf = slide.shapes.add_textbox(Inches(x), Inches(y + 0.14), Inches(num_w), Inches(cell_h)).text_frame
+        num_tf.clear()
+        num_tf.word_wrap = False
+        p = num_tf.paragraphs[0]
+        p.alignment = PP_ALIGN.LEFT
+        run = p.add_run()
+        run.text = f"{i:02d}"
+        run.font.size = Pt(56)
+        run.font.bold = True
+        run.font.color.rgb = RGBColor(*accent)
+
+        # Thin vertical rule
+        rule_x = x + num_w + 0.10
+        rule = slide.shapes.add_shape(
+            MsoShape.RECTANGLE,
+            Inches(rule_x),
+            Inches(y + 0.28),
+            Inches(rule_w),
+            Inches(max(0.35, cell_h - 0.56)),
+        )
+        rule.fill.solid(); rule.fill.fore_color.rgb = RGBColor(*accent)
+        rule.line.fill.background()
+
+        text_x = rule_x + rule_w + pad_x
+        text_w = max(1.9, (x + cell_w) - text_x)
+        head_y = y + 0.20
+        head_h = 0.46
+        _add_textbox(
+            slide,
+            text_x,
+            head_y,
+            text_w,
+            head_h,
+            head_txt,
+            font_size_pt=16,
+            bold=True,
+            color=text_col,
+            word_wrap=True,
+            auto_fit=True,
+        )
+
+        underline_y = y + cell_h - 0.22
+        if tail_txt:
+            tail_y = head_y + head_h + 0.06
+            tail_h = max(0.34, underline_y - tail_y - 0.06)
+            _add_textbox(
+                slide,
+                text_x,
+                tail_y,
+                text_w,
+                tail_h,
+                tail_txt,
+                font_size_pt=11,
+                bold=False,
+                color=muted,
+                word_wrap=True,
+                auto_fit=True,
+            )
+
+        underline_w = min(text_w * 0.78, 2.85)
+        underline = slide.shapes.add_shape(
+            MsoShape.RECTANGLE,
+            Inches(text_x),
+            Inches(underline_y),
+            Inches(max(1.8, underline_w)),
+            Inches(0.022),
+        )
+        underline.fill.solid(); underline.fill.fore_color.rgb = RGBColor(*accent)
+        underline.line.fill.background()
 
 def _render_agenda_split_panel(slide, items: List[Any], *, pal: Dict[str, Tuple[int, int, int]], title: str = "Agenda", subtitle: str | None = None) -> None:
     cleaned = _clean_agenda_items_any(list(items or []), limit=10)
@@ -2045,12 +2251,12 @@ def build_pptx_from_positions(pos: Dict[int, Dict[str, Any]], out_path: str, *, 
     total_rows = body_rows + 1  # include header
     table = _add_table(s5, 1.6665, 2.2, 10.0, 3.0, rows=total_rows, cols=2)
     headers = d5.get("headers") or [
-        (d5.get("left", {}) or {}).get("heading") or "Option A",
-        (d5.get("right", {}) or {}).get("heading") or "Option B",
+        (d5.get("left", {}) or {}).get("heading") or "Current approach",
+        (d5.get("right", {}) or {}).get("heading") or "Alternative approach",
     ]
     # ensure 2 headers
     if len(headers) < 2:
-        headers = (headers + ["Option B"])[:2]
+        headers = (headers + ["Alternative approach"])[:2]
 
     # Guardrail: if headers are the generic 'Traditional' vs 'AI-Driven' but the topic is NOT about AI,
     # rewrite them to a topic-appropriate pair based on the agenda/topic.
@@ -2078,7 +2284,7 @@ def build_pptx_from_positions(pos: Dict[int, Dict[str, Any]], out_path: str, *, 
         if "markets" in text or "regions" in text:
             return ["Developed Markets", "Emerging Markets"]
         # Fallback neutral labels
-        return ["Option A", "Option B"]
+        return ["Current approach", "Alternative approach"]
 
     if _needs_ai_traditional_rewrite(headers):
         headers = _derive_headers_for_topic()
@@ -2110,7 +2316,7 @@ def build_pptx_from_positions(pos: Dict[int, Dict[str, Any]], out_path: str, *, 
         cell = table.cell(0, c)
         cell.fill.solid()
         cell.fill.fore_color.rgb = RGBColor(*pal["primary"])
-        _set_cell_text(cell, headers[c] or ("Option A" if c == 0 else "Option B"), size=20, bold=True, align_center=True, color=(255, 255, 255))
+        _set_cell_text(cell, headers[c] or ("Current approach" if c == 0 else "Alternative approach"), size=20, bold=True, align_center=True, color=(255, 255, 255))
         # Header thin inner borders
         try:
             from pptx.util import Pt
@@ -2368,7 +2574,7 @@ def build_pptx_from_positions(pos: Dict[int, Dict[str, Any]], out_path: str, *, 
         table = _add_table(slide, 1.6665, 2.2, 10.0, 3.0, rows=total_rows, cols=2)
         # headers
         if len(headers) < 2:
-            headers = (headers + ["Option B"] )[:2]
+            headers = (headers + ["Alternative approach"] )[:2]
         # Determine styling based on theme brightness
         dark_bg = _is_dark_rgb(pal.get("bg", (255,255,255)))
         # Header: force vivid blue on dark theme to match reference; keep theme primary on light
@@ -2376,7 +2582,7 @@ def build_pptx_from_positions(pos: Dict[int, Dict[str, Any]], out_path: str, *, 
         for c in range(2):
             cell = table.cell(0, c)
             cell.fill.solid(); cell.fill.fore_color.rgb = RGBColor(*header_rgb)
-            _set_cell_text(cell, headers[c] or ("Option A" if c == 0 else "Option B"), size=20, bold=True, align_center=True, color=(255, 255, 255))
+            _set_cell_text(cell, headers[c] or ("Current approach" if c == 0 else "Alternative approach"), size=20, bold=True, align_center=True, color=(255, 255, 255))
 
         # Body rows: white with soft gray alternation and dark text on dark theme
         light_alt = pal.get("secondary", (240, 245, 255))
@@ -2464,8 +2670,8 @@ def build_pptx_from_positions(pos: Dict[int, Dict[str, Any]], out_path: str, *, 
         # 1) Table-style comparison if available
         if isinstance(table_obj, dict) and table_obj.get("left") and table_obj.get("right"):
             headers = [
-                (table_obj.get("left") or {}).get("heading") or left.get("heading") or "Option A",
-                (table_obj.get("right") or {}).get("heading") or right.get("heading") or "Option B",
+                (table_obj.get("left") or {}).get("heading") or left.get("heading") or "Current approach",
+                (table_obj.get("right") or {}).get("heading") or right.get("heading") or "Alternative approach",
             ]
             left_pts = (table_obj.get("left") or {}).get("points") or left.get("points") or []
             right_pts = (table_obj.get("right") or {}).get("points") or right.get("points") or []
@@ -2514,6 +2720,52 @@ def build_pptx_from_slides(slides: List[Dict[str, Any]], out_path: str, *, theme
       - Thank You slide (last)
     Does NOT add Background/Evolution unless present in the outline.
     """
+    slides = list(slides or [])
+    input_slide_count = len(slides)
+    non_title_image_count = sum(
+        1
+        for slide in slides
+        if str(slide.get("type") or "").strip().lower() == "image"
+        and str(slide.get("title") or "").strip().lower() not in {"title", "presentation title"}
+    )
+    if non_title_image_count < 2:
+        deck_topic = str(next((slide.get("title") for slide in slides if slide.get("title")), "Business Strategy")).strip()
+        # Prefer the descriptive subtitle as the grammatical subject
+        # ("Title: The Real Topic" -> "The Real Topic") so captions read naturally.
+        _parts = [p.strip() for p in re.split(r"[:–—|]", deck_topic) if p.strip()]
+        raw_subj = (_parts[-1] if len(_parts) > 1 else deck_topic).strip() or deck_topic
+        raw_subj = re.sub(r"^(the power of|unleashing the future|understanding|introduction to|overview of|exploring)\s+", "", raw_subj, flags=re.IGNORECASE)
+        subj = " ".join(raw_subj.split()[:7]) or raw_subj or deck_topic
+        insert_at = next(
+            (idx for idx, slide in enumerate(slides) if str(slide.get("type") or "").strip().lower() in {"thank_you", "thank-you"}),
+            len(slides),
+        )
+        generated_images = [
+            {
+                "type": "image",
+                "title": subj,
+                "content": {
+                    "query": deck_topic,
+                    "layout": "split",
+                    "alt_text": deck_topic,
+                    "caption": compose_image_caption(subj, query=deck_topic),
+                },
+                "_generated_image_slide": True,
+            },
+            {
+                "type": "image",
+                "title": "Future Opportunities",
+                "content": {
+                    "query": deck_topic,
+                    "layout": "split",
+                    "alt_text": deck_topic,
+                    "caption": compose_image_caption("Future Opportunities", query=deck_topic),
+                },
+                "_generated_image_slide": True,
+            },
+        ][: max(0, 2 - non_title_image_count)]
+        slides[insert_at:insert_at] = generated_images
+
     SLIDE_DEBUG = os.getenv("SLIDE_DEBUG", "0") == "1"
     if SLIDE_DEBUG:
         try:
@@ -2538,7 +2790,7 @@ def build_pptx_from_slides(slides: List[Dict[str, Any]], out_path: str, *, theme
         seed_salt = str((slides or [{}])[0].get("_deck_id") or "").strip()
     except Exception:
         seed_salt = ""
-    seed = f"{(theme_name or '').strip().upper()}|{seed_title}|{len(slides or [])}|{seed_salt}"
+    seed = f"{(theme_name or '').strip().upper()}|{seed_title}|{input_slide_count}|{seed_salt}"
     reset_variant_rotation(seed=seed)
     global IMPACT_MAP_VARIANT_INDEX
     IMPACT_MAP_VARIANT_INDEX = 0
@@ -2658,6 +2910,52 @@ def build_pptx_from_slides(slides: List[Dict[str, Any]], out_path: str, *, theme
     def _content(sl: Dict[str, Any]) -> Dict[str, Any]:
         c = sl.get("content")
         return c if isinstance(c, dict) else {}
+
+    stock_cache: Dict[str, Dict[str, Any] | None] = {}
+    used_stock_urls: set[str] = set()
+    stock_output_dir = os.path.join(os.path.dirname(os.path.abspath(out_path)), "_stock_images")
+
+    def _stock_asset(sl: Dict[str, Any], fallback_query: str) -> Dict[str, Any] | None:
+        c = _content(sl)
+        visual = c.get("visual") if isinstance(c.get("visual"), dict) else {}
+        explicit_query = visual.get("image_query") or c.get("image_query") or c.get("query")
+        query = str(explicit_query or fallback_query).strip()
+        if not query:
+            return None
+        if not explicit_query:
+            raw_words = re.findall(r"[A-Za-z0-9]+", query)
+            ignored = {"transforming", "impact", "modern", "success", "strategies", "overview", "introduction", "visualizing", "future", "the", "and", "of", "on", "for", "with"}
+            words = [word for word in raw_words if word.lower() not in ignored]
+            if any(word.lower() in {"ai", "artificial", "intelligence"} for word in raw_words):
+                words = ["artificial", "intelligence"] + [word for word in words if word.lower() not in {"ai", "artificial", "intelligence"}]
+            query = " ".join(words[:8]) or "business technology"
+        normalized_query = re.sub(r"\s+", " ", query).strip().lower()
+        key = f"{current_render_idx}|{normalized_query}"
+        if key in stock_cache:
+            return stock_cache[key]
+        try:
+            asset = resolve_stock_image(query, output_dir=stock_output_dir, used_urls=used_stock_urls)
+        except Exception:
+            asset = None
+        if asset:
+            image_url = str(asset.get("image_url") or "").strip()
+            if image_url:
+                used_stock_urls.add(image_url)
+            for field in ("image_url", "thumbnail_url", "source_url", "source_name", "creator", "license", "license_url", "attribution"):
+                if asset.get(field):
+                    c[field] = asset[field]
+        stock_cache[key] = asset
+        return asset
+
+    def _add_stock_attribution(slide, asset: Dict[str, Any] | None, x: float, y: float, w: float) -> None:
+        if not asset:
+            return
+        creator = str(asset.get("creator") or "").strip()
+        source = str(asset.get("source_name") or "Pexels").strip()
+        license_name = str(asset.get("license") or "").strip()
+        text = " · ".join(x for x in [f"Photo: {creator}" if creator else "Photo", source, license_name] if x)
+        if text:
+            _add_textbox(slide, x, y, w, 0.22, text, font_size_pt=6, color=(255, 255, 255), word_wrap=False, auto_fit=True)
 
     def _synthesize_topic_bullets(title: str) -> List[str]:
         t = (title or "").strip()
@@ -2865,7 +3163,7 @@ def build_pptx_from_slides(slides: List[Dict[str, Any]], out_path: str, *, theme
                     break
 
         if not items:
-            items = ["Step 1", "Step 2", "Step 3", "Step 4"]
+            items = _synthesize_topic_bullets(title_txt)[:4]
 
         # Normalize to the supported range for the remaining timeline variants.
         if len(items) > 6:
@@ -2899,13 +3197,6 @@ def build_pptx_from_slides(slides: List[Dict[str, Any]], out_path: str, *, theme
             "callout-chevrons": "callout_chevrons",
             "callout_timeline": "callout_chevrons",
             "callout-timeline": "callout_chevrons",
-            "strip": "strip_columns",
-            "columns": "strip_columns",
-            "strip_columns": "strip_columns",
-            "strip-columns": "strip_columns",
-            "segmented": "strip_columns",
-            "segmented_columns": "strip_columns",
-            "segmented-columns": "strip_columns",
             "arc": "arc_progress",
             "curve": "arc_progress",
             "curved": "arc_progress",
@@ -2944,14 +3235,12 @@ def build_pptx_from_slides(slides: List[Dict[str, Any]], out_path: str, *, theme
                 eligible += ["ring_nodes", "tri_pennants"]
             if n >= 5 and max_label_len <= 22:
                 eligible.append("callout_chevrons")
-            if max_label_len <= 22:
-                eligible.append("strip_columns")
             if n <= 5 and max_label_len <= 26:
                 eligible.append("arc_progress")
         if not eligible:
             eligible = ["tri_pennants", "ring_nodes"]
-        if forced and forced not in eligible:
-            eligible.append(forced)
+        if forced not in eligible:
+            forced = None
 
         chosen = choose_variant("timeline", eligible, forced=forced)
         _debug_variant(family="timeline", chosen=chosen, eligible=eligible, forced=forced)
@@ -2962,8 +3251,6 @@ def build_pptx_from_slides(slides: List[Dict[str, Any]], out_path: str, *, theme
             render_timeline_tri_pennants(title_txt, (raw_items[:6] if raw_items else pts), title_txt, subtitle_override)
         elif chosen == "callout_chevrons":
             render_timeline_callout_chevrons(title_txt, (raw_items[:6] if raw_items else pts), title_txt, subtitle_override)
-        elif chosen == "strip_columns":
-            render_timeline_strip_columns(title_txt, (raw_items[:6] if raw_items else pts), title_txt, subtitle_override)
         elif chosen == "arc_progress":
             render_timeline_arc_progress(title_txt, (raw_items[:5] if raw_items else pts[:5]), title_txt, subtitle_override)
         else:
@@ -2980,15 +3267,20 @@ def build_pptx_from_slides(slides: List[Dict[str, Any]], out_path: str, *, theme
         phases = phases[:6]
         
         s = prs.slides.add_slide(blank); apply_bg(s)
-        _add_textbox(s, 1.0, 0.9, 11.3, 0.9, title, font_size_pt=32, bold=True, color=TITLE_COL)
+        _add_textbox(s, 0.62, 0.78, 12.1, 0.72, title, font_size_pt=34, bold=True, color=pal.get("primary", TITLE_COL), word_wrap=True, auto_fit=True)
+        subtitle = str(content.get("subtitle") or content.get("kicker") or "").strip()
+        if subtitle:
+            _add_textbox(s, 0.62, 1.62, 7.0, 0.62, subtitle, font_size_pt=16, color=pal.get("muted", pal["text"]), word_wrap=True, auto_fit=True)
+        accent = s.shapes.add_shape(MsoShape.ROUNDED_RECTANGLE, Inches(0.62), Inches(1.40 if not subtitle else 2.18), Inches(0.98), Inches(0.05))
+        accent.fill.solid(); accent.fill.fore_color.rgb = RGBColor(*pal.get("primary", TITLE_COL)); accent.line.fill.background()
         
         nph = len(phases)
         if nph <= 0:
             return
 
-        start_y = 2.2
-        phase_h = 2.8
-        margin_x = 0.9
+        start_y = 3.05 if subtitle else 2.65
+        phase_h = 3.75 if nph <= 4 else 2.15
+        margin_x = 0.58
         avail_w = SLIDE_W_IN - 2 * margin_x
 
         use_two_rows = nph >= 5
@@ -3005,15 +3297,11 @@ def build_pptx_from_slides(slides: List[Dict[str, Any]], out_path: str, *, theme
             if not row:
                 continue
             m = len(row)
-            gap = 0.55 if m <= 4 else 0.35
+            gap = 0.72 if m <= 4 else 0.35
             phase_w = (avail_w - gap * (m - 1)) / max(1, m)
-            if phase_w > 2.8:
-                phase_w = 2.8
             if phase_w < 1.8:
                 gap = 0.25
                 phase_w = (avail_w - gap * (m - 1)) / max(1, m)
-                if phase_w < 1.6:
-                    phase_w = 1.6
             total_used = m * phase_w + (m - 1) * gap
             x0 = margin_x + max(0.0, (avail_w - total_used) / 2)
             y0 = row_ys[ridx] if ridx < len(row_ys) else start_y
@@ -3038,22 +3326,34 @@ def build_pptx_from_slides(slides: List[Dict[str, Any]], out_path: str, *, theme
                     phase_title = (head or raw_phase).strip()
                     desc = (tail or "").strip()
 
-                phase_title = phase_title[:50]
-                _add_textbox(s, x + 0.15, y0 + 0.15, phase_w - 0.3, 0.5, phase_title,
-                            font_size_pt=18, bold=True, color=pal["text"], word_wrap=True, auto_fit=True)
+                phase_title = phase_title[:60] or f"Phase {i + 1}"
+                badge_d = 0.48
+                badge = s.shapes.add_shape(MsoShape.OVAL, Inches(x - 0.04), Inches(y0 - 0.22), Inches(badge_d), Inches(badge_d))
+                badge.fill.solid(); badge.fill.fore_color.rgb = RGBColor(*pal.get("primary", TITLE_COL)); badge.line.fill.background()
+                btf = badge.text_frame; btf.clear(); btf.word_wrap = False
+                try:
+                    btf.vertical_anchor = MSO_ANCHOR.MIDDLE
+                except Exception:
+                    pass
+                bp = btf.paragraphs[0]; bp.alignment = PP_ALIGN.CENTER
+                br = bp.add_run(); br.text = f"{i + 1:02d}"; br.font.size = Pt(13); br.font.bold = True; br.font.color.rgb = RGBColor(255, 255, 255)
+
+                _add_textbox(s, x + 0.12, y0 + 0.92, phase_w - 0.24, 0.50, phase_title,
+                            font_size_pt=18, bold=True, color=pal.get("primary", pal["text"]), align="center", word_wrap=True, auto_fit=True)
+                rule = s.shapes.add_shape(MsoShape.RECTANGLE, Inches(x + phase_w / 2 - 0.28), Inches(y0 + 1.58), Inches(0.56), Inches(0.03))
+                rule.fill.solid(); rule.fill.fore_color.rgb = RGBColor(*pal.get("primary", TITLE_COL)); rule.line.fill.background()
 
                 date_range = date_range[:30]
                 if date_range:
-                    _add_textbox(s, x + 0.15, y0 + 0.65, phase_w - 0.3, 0.4, date_range,
-                                font_size_pt=12, color=pal.get("muted", pal["text"]), word_wrap=True, auto_fit=True)
+                    _add_textbox(s, x + 0.15, y0 + 0.52, phase_w - 0.3, 0.28, date_range,
+                                font_size_pt=10, color=pal.get("muted", pal["text"]), align="center", word_wrap=True, auto_fit=True)
 
                 if not desc:
                     basis = phase_title or title or "this phase"
                     desc = f"This phase focuses on {basis.lower()} to keep the roadmap on track."
-                desc = desc[:150]
-                if desc:
-                    _add_textbox(s, x + 0.15, y0 + 1.05, phase_w - 0.3, max(0.3, phase_h - 1.20), desc,
-                                font_size_pt=11, color=pal["text"], word_wrap=True, auto_fit=True)
+                desc = desc[:220]
+                _add_textbox(s, x + 0.28, y0 + 1.85, phase_w - 0.56, max(0.45, phase_h - 2.10), desc,
+                            font_size_pt=13, color=pal["text"], align="center", word_wrap=True, auto_fit=True)
 
                 if i < m - 1:
                     arrow_w = max(0.22, min(0.46, gap * 0.85))
@@ -3744,8 +4044,8 @@ def build_pptx_from_slides(slides: List[Dict[str, Any]], out_path: str, *, theme
 
             left_heading = str((before or {}).get("heading") or "Before")[:50]
             right_heading = str((after or {}).get("heading") or "After")[:50]
-            left_pts = [str(x).strip() for x in ((before or {}).get("points") or []) if str(x).strip()][:4]
-            right_pts = [str(x).strip() for x in ((after or {}).get("points") or []) if str(x).strip()][:4]
+            left_pts = [_render_item_text(x) for x in ((before or {}).get("points") or []) if _render_item_text(x)][:4]
+            right_pts = [_render_item_text(x) for x in ((after or {}).get("points") or []) if _render_item_text(x)][:4]
 
             bg_rgb = pal.get("bg", (255, 255, 255))
             text_rgb = pal.get("text", (24, 24, 27))
@@ -4067,13 +4367,174 @@ def build_pptx_from_slides(slides: List[Dict[str, Any]], out_path: str, *, theme
                 )
 
     # --- Render in order ---
+    def _add_cover_picture(slide, path: str, x: float, y: float, w: float, h: float):
+        with Image.open(path) as image:
+            image_w, image_h = image.size
+        image_ratio = image_w / max(1, image_h)
+        box_ratio = w / max(0.01, h)
+        picture = slide.shapes.add_picture(path, Inches(x), Inches(y), width=Inches(w), height=Inches(h))
+        if image_ratio > box_ratio:
+            crop = (1.0 - (box_ratio / image_ratio)) / 2.0
+            picture.crop_left = crop
+            picture.crop_right = crop
+        elif image_ratio < box_ratio:
+            crop = (1.0 - (image_ratio / box_ratio)) / 2.0
+            picture.crop_top = crop
+            picture.crop_bottom = crop
+        return picture
+
+    def _add_editorial_picture(slide, path: str, x: float, y: float, w: float, h: float):
+        with Image.open(path) as image:
+            image_w, image_h = image.size
+        image_w_in = max(0.01, image_w / 96.0)
+        image_h_in = max(0.01, image_h / 96.0)
+        scale = min(w / image_w_in, h / image_h_in)
+        render_w = image_w_in * scale
+        render_h = image_h_in * scale
+        return slide.shapes.add_picture(
+            path,
+            Inches(x + (w - render_w) / 2.0),
+            Inches(y + (h - render_h) / 2.0),
+            width=Inches(render_w),
+            height=Inches(render_h),
+        )
+
+    def _add_image_bullets(slide, bullets: List[str], x: float, y: float, w: float, h: float, color):
+        box = _add_textbox(slide, x, y, w, h, "\n".join(f"• {item}" for item in bullets), font_size_pt=14, color=color, word_wrap=True, auto_fit=True)
+        try:
+            for paragraph in box.text_frame.paragraphs:
+                paragraph.line_spacing = 1.12
+                paragraph.space_after = Pt(8)
+        except Exception:
+            pass
+        return box
+
+    def render_image(sl):
+        c = _content(sl)
+        title = str(sl.get("title") or "Visual Insight").strip()
+        layout = str(c.get("layout") or c.get("image_layout") or "split").strip().lower()
+        # Prefer caption as a complete paragraph, fall back to bullets
+        caption = c.get("caption") or ""
+        if caption:
+            narrative = str(caption).strip()
+            bullets = []
+        else:
+            bullets = c.get("bullets") or c.get("points") or []
+            if not isinstance(bullets, list):
+                bullets = [str(bullets)] if bullets else []
+            bullets = [str(x).strip() for x in bullets if str(x).strip()][:6]
+            narrative = compose_image_caption(
+                title,
+                query=str(c.get("query") or c.get("image_query") or title).strip(),
+                bullets=bullets,
+            ) if bullets else ""
+        words = narrative.split()
+        # For image slides, allow more words to accommodate multi-sentence captions
+        max_narrative_words = 72
+        if len(title) > 80:
+            max_narrative_words = 44
+        elif len(title) > 60:
+            max_narrative_words = 56
+        elif len(title) > 42:
+            max_narrative_words = 64
+        if len(words) > max_narrative_words:
+            # Truncate at sentence boundary to avoid fragments
+            truncated_words = words[:max_narrative_words]
+            # Find the last sentence ending
+            last_sentence_end = -1
+            for i, word in enumerate(reversed(truncated_words)):
+                if word.rstrip('.,;:!?') != word:
+                    last_sentence_end = len(truncated_words) - i
+                    break
+            if last_sentence_end > 0:
+                truncated_words = truncated_words[:last_sentence_end]
+            narrative = " ".join(truncated_words).rstrip(" ,.;:") + "."
+            words = narrative.split()
+        asset = _stock_asset(sl, title)
+        if not asset or not asset.get("local_path"):
+            fallback = dict(sl)
+            fallback["type"] = "infographic"
+            fallback["content"] = {"bullets": bullets or [title]}
+            render_infographic(fallback)
+            return
+        s = prs.slides.add_slide(blank); apply_bg(s)
+        try:
+            if layout == "full_bleed":
+                _add_cover_picture(s, asset["local_path"], 0, 0, SLIDE_W_IN, SLIDE_H_IN)
+                veil = s.shapes.add_shape(MsoShape.RECTANGLE, Inches(0), Inches(0), Inches(SLIDE_W_IN), Inches(SLIDE_H_IN))
+                veil.fill.solid(); veil.fill.fore_color.rgb = RGBColor(0, 0, 0); veil.fill.transparency = 0.38
+                veil.line.fill.background()
+                _add_textbox(s, 0.85, 0.80, 7.0, 1.25, title, font_size_pt=34, bold=True, color=(255, 255, 255), word_wrap=True, auto_fit=True)
+                if bullets:
+                    _add_image_bullets(s, bullets, 0.88, 2.55, 6.4, 3.10, (255, 255, 255))
+                _add_stock_attribution(s, asset, 0.88, 7.18, 6.8)
+                return
+            text_x = 0.78
+            text_w = 3.95
+            image_x = 4.82
+            image_w = SLIDE_W_IN - image_x
+            image_y = 0.34
+            image_h = SLIDE_H_IN - 0.68
+            _add_editorial_picture(s, asset["local_path"], image_x, image_y, image_w, image_h)
+            if len(title) > 78:
+                title_size, title_h = 24, 3.05
+            elif len(title) > 58:
+                title_size, title_h = 27, 2.75
+            elif len(title) > 42:
+                title_size, title_h = 30, 2.35
+            else:
+                title_size, title_h = 36, 1.85
+            title_y = 1.28 if narrative else 2.35
+            _add_textbox(s, text_x, title_y, text_w, title_h, title, font_size_pt=title_size, bold=True, color=TITLE_COL, word_wrap=True, auto_fit=True)
+            if narrative:
+                narrative_y = title_y + title_h + 0.18
+                narrative_h = max(1.40, min(3.00, SLIDE_H_IN - narrative_y - 0.42))
+                narrative_font_size = 15.0 if len(words) <= 40 else (13.6 if len(words) <= 56 else 12.8)
+                narrative_line_spacing = 1.12 if len(words) <= 40 else 1.0
+                narrative_box = _add_textbox(s, text_x, narrative_y, text_w, narrative_h, narrative, font_size_pt=narrative_font_size, color=pal.get("text", (31, 41, 55)), word_wrap=True, auto_fit=True)
+                try:
+                    for paragraph in narrative_box.text_frame.paragraphs:
+                        paragraph.line_spacing = narrative_line_spacing
+                except Exception:
+                    pass
+            _add_stock_attribution(s, asset, image_x + 0.22, SLIDE_H_IN - 0.34, image_w - 0.42)
+            return
+        except Exception:
+            fallback = dict(sl)
+            fallback["type"] = "infographic"
+            fallback["content"] = {"bullets": bullets or [title]}
+            render_infographic(fallback)
+
     def render_title(sl):
         s = prs.slides.add_slide(blank); apply_bg(s)
         title = (sl.get("title") or "Presentation Title").strip()
-        subtitle = (sl.get("subtitle") or sl.get("presenter") or "").strip()
-        _add_textbox(s, 1.0, 1.0, 11.3, 2.0, title, font_size_pt=46, bold=True, align="center", color=TITLE_COL, word_wrap=True, auto_fit=True)
-        # Add ~0.5" (~48px) vertical padding below the title before the presenter/subtitle
-        _add_textbox(s, 1.0, 3.5, 11.3, 0.8, subtitle, font_size_pt=20, color=pal["text"], align="center", word_wrap=True, auto_fit=True)
+        subtitle = str(sl.get("subtitle") or "").strip()
+        presenter = str(sl.get("presenter") or "").strip()
+        date = str(sl.get("date") or "").strip()
+        if subtitle.casefold() == presenter.casefold() or subtitle.casefold() == date.casefold():
+            subtitle = ""
+        author_line = " · ".join(x for x in [presenter, date] if x)
+        asset = _stock_asset(sl, title)
+        if asset and asset.get("local_path"):
+            try:
+                _add_cover_picture(s, asset["local_path"], 6.80, 0.00, SLIDE_W_IN - 6.80, SLIDE_H_IN)
+                _add_stock_attribution(s, asset, 7.45, 7.18, 5.60)
+            except Exception:
+                asset = None
+        title_x = 0.85 if asset else 1.0
+        image_x = 6.80
+        title_w = max(3.8, image_x - title_x - 0.28) if asset else 11.3
+        title_align = "left" if asset else "center"
+        title_size = 32 if asset and len(title) > 58 else (34 if asset else 40)
+        title_h = 3.60 if asset else 3.10
+        title_y = 0.70
+        _add_textbox(s, title_x, title_y, title_w, title_h, title, font_size_pt=title_size, bold=True, align=title_align, color=TITLE_COL, word_wrap=True, auto_fit=True)
+        details_y = title_y + title_h + 0.18
+        if subtitle:
+            _add_textbox(s, title_x, details_y, title_w, 0.70, subtitle, font_size_pt=16, color=pal["text"], align=title_align, word_wrap=True, auto_fit=True)
+            details_y += 0.82
+        if author_line:
+            _add_textbox(s, title_x, details_y, title_w, 0.42, author_line, font_size_pt=13, color=pal.get("muted", pal["text"]), align=title_align, word_wrap=True, auto_fit=True)
 
     def render_agenda(sl):
         s = prs.slides.add_slide(blank); apply_bg(s)
@@ -4117,12 +4578,17 @@ def build_pptx_from_slides(slides: List[Dict[str, Any]], out_path: str, *, theme
             "numbers": "numbered_rules",
             "underline": "numbered_rules",
             "rules": "numbered_rules",
+            "numbered_grid": "numbered_grid",
+            "numbered-grid": "numbered_grid",
+            "numbered grid": "numbered_grid",
+            "grid": "numbered_grid",
+            "tiles": "numbered_grid",
             "split": "split_panel",
             "split_panel": "split_panel",
             "split-panel": "split_panel",
             "panel": "split_panel",
         }
-        pool = ["step_squares", "center_chevrons", "chevron_badges", "numbered_rules", "minimal_rule", "stacked_circles", "split_panel"]
+        pool = ["step_squares", "center_chevrons", "chevron_badges", "numbered_rules", "numbered_grid", "minimal_rule", "stacked_circles", "split_panel"]
 
         forced_norm = forced_map.get(raw_forced) if raw_forced else None
         if raw_forced and not forced_norm:
@@ -4163,6 +4629,8 @@ def build_pptx_from_slides(slides: List[Dict[str, Any]], out_path: str, *, theme
             _render_agenda_chevron_badges(s, bullets_raw, pal=pal, title=title_txt, subtitle=subtitle_txt)
         elif chosen == "numbered_rules":
             _render_agenda_numbered_rules(s, bullets_raw, pal=pal, title=title_txt, subtitle=subtitle_txt)
+        elif chosen == "numbered_grid":
+            _render_agenda_numbered_grid(s, bullets_raw, pal=pal, title=title_txt, subtitle=subtitle_txt)
         elif chosen == "minimal_rule":
             _render_agenda_minimal_rule(s, bullets_raw, pal=pal, title=title_txt, subtitle=subtitle_txt)
         elif chosen == "stacked_circles":
@@ -4181,11 +4649,22 @@ def build_pptx_from_slides(slides: List[Dict[str, Any]], out_path: str, *, theme
         """
         s = prs.slides.add_slide(blank); apply_bg(s)
         c = _content(sl)
-        headline = (c.get("headline") or sl.get("title") or "Overview").strip()
+        agenda_topics = []
+        try:
+            for raw_sl in slides_norm or []:
+                if str((raw_sl or {}).get("type") or "").strip().lower() == "agenda":
+                    raw_bullets = ((raw_sl or {}).get("content") or {}).get("bullets")
+                    if isinstance(raw_bullets, list):
+                        agenda_topics = [str(x or "").strip() for x in raw_bullets if str(x or "").strip()]
+                    break
+        except Exception:
+            agenda_topics = []
+        headline = normalize_one_idea_headline((c.get("headline") or sl.get("title") or "Overview").strip(), deck_title=(slides_norm[0].get("title") or ""), agenda_topics=agenda_topics)
         explainer = (c.get("explainer") or c.get("paragraph") or "").strip()
+        topic_txt = (slides_norm[0].get("title") or headline or "this topic").strip()
         if not explainer:
-            topic_txt = (slides_norm[0].get("title") or "this topic").strip()
-            explainer = f"An accessible summary of what {topic_txt} is, why it matters, and the core ideas to know."
+            explainer = compose_one_idea_intro_insight(topic_txt, agenda_topics=agenda_topics)
+        explainer = normalize_one_idea_explainer(headline, explainer, fallback_subject=topic_txt, agenda_topics=agenda_topics)
 
         raw_forced = str(c.get("one_idea_variant") or c.get("variant") or "").strip().lower()
         forced_map = {
@@ -4231,7 +4710,6 @@ def build_pptx_from_slides(slides: List[Dict[str, Any]], out_path: str, *, theme
         text_col = pal.get("text", (33, 37, 41))
         primary = pal.get("primary", (59, 130, 246))
         muted = pal.get("muted", text_col)
-
         if chosen == "left_accent_compact":
             h, l, sat = _rgb_to_hls(primary)
             accent = _hls_to_rgb(h + 0.22, min(0.64, l + 0.05), max(0.16, sat * 0.75))
@@ -4288,7 +4766,7 @@ def build_pptx_from_slides(slides: List[Dict[str, Any]], out_path: str, *, theme
                 0.88,
                 3.02,
                 8.85,
-                1.72,
+                2.10,
                 explainer,
                 font_size_pt=16,
                 align="left",
@@ -4383,10 +4861,23 @@ def build_pptx_from_slides(slides: List[Dict[str, Any]], out_path: str, *, theme
             accent_soft = _blend_rgb(accent_main, bg, 0.64)
             body_col = _blend_rgb(text_col, muted, 0.34)
 
-            orb_outer = s.shapes.add_shape(MsoShape.OVAL, Inches(11.18), Inches(-0.24), Inches(2.56), Inches(2.56))
+            orb_outer_size = 2.26
+            orb_inner_size = 1.84
+            orb_right_pad = 0.34
+            orb_top = 0.18
+            orb_left = max(0.0, SLIDE_W_IN - orb_right_pad - orb_outer_size)
+
+            orb_outer = s.shapes.add_shape(MsoShape.OVAL, Inches(orb_left), Inches(orb_top), Inches(orb_outer_size), Inches(orb_outer_size))
             orb_outer.fill.solid(); orb_outer.fill.fore_color.rgb = RGBColor(*_blend_rgb(primary, bg, 0.72))
             orb_outer.line.fill.background()
-            orb_inner = s.shapes.add_shape(MsoShape.OVAL, Inches(11.42), Inches(0.00), Inches(2.08), Inches(2.08))
+            orb_inset = max(0.0, (orb_outer_size - orb_inner_size) / 2.0)
+            orb_inner = s.shapes.add_shape(
+                MsoShape.OVAL,
+                Inches(orb_left + orb_inset),
+                Inches(orb_top + orb_inset),
+                Inches(orb_inner_size),
+                Inches(orb_inner_size),
+            )
             orb_inner.fill.solid(); orb_inner.fill.fore_color.rgb = RGBColor(*_blend_rgb(primary, bg, 0.84))
             orb_inner.line.fill.background()
 
@@ -4436,10 +4927,11 @@ def build_pptx_from_slides(slides: List[Dict[str, Any]], out_path: str, *, theme
                 pass
 
             dot_w = 0.021
+            dot_base_x = orb_left + orb_outer_size - 0.54
             for row_i in range(9):
                 y = 2.36 + row_i * 0.135
                 for col_i in range(2):
-                    x = 12.66 + col_i * 0.10
+                    x = dot_base_x + col_i * 0.10
                     d = s.shapes.add_shape(MsoShape.OVAL, Inches(x), Inches(y), Inches(dot_w), Inches(dot_w))
                     d.fill.solid(); d.fill.fore_color.rgb = RGBColor(*accent_soft)
                     d.line.fill.background()
@@ -4944,7 +5436,7 @@ def build_pptx_from_slides(slides: List[Dict[str, Any]], out_path: str, *, theme
         if len(t) > 52:
             sz = 16
         if len(t) > 68:
-            t = _shorten(t, 68)
+            sz = 14
         run.text = t
         run.font.size = Pt(sz)
         run.font.bold = True
@@ -4964,7 +5456,7 @@ def build_pptx_from_slides(slides: List[Dict[str, Any]], out_path: str, *, theme
         else:
             size = 18 if len(t) <= est_chars else 16
         if len(t) > est_chars:
-            t = _shorten(t, est_chars)
+            size = max(11, size - 2)
         run.text = t
         run.font.size = Pt(size)
         run.font.bold = True
@@ -4983,7 +5475,7 @@ def build_pptx_from_slides(slides: List[Dict[str, Any]], out_path: str, *, theme
 
         items = [str(x).strip() for x in (points or []) if str(x).strip()]
         if not items:
-            items = ["Phase 1", "Phase 2", "Phase 3", "Phase 4"]
+            items = _synthesize_topic_bullets(title_txt)[:4]
 
         n = min(6, max(4, len(items)))
         d = 1.35      # chip size (square) enlarged to better fill slide
@@ -5043,7 +5535,7 @@ def build_pptx_from_slides(slides: List[Dict[str, Any]], out_path: str, *, theme
             _add_textbox(s, 1.0, 1.8, 10.8, 0.8, sub_raw, font_size_pt=18, color=pal.get("muted", (71,85,105)), align="center", word_wrap=True, auto_fit=True)
         items = [str(x).strip() for x in (points or []) if str(x).strip()]
         if not items:
-            items = ["Step 1", "Step 2", "Step 3", "Step 4"]
+            items = _synthesize_topic_bullets(title_txt)[:4]
         n = min(8, max(4, len(items)))
         STEP_COLS = _step_colors()
         # layout metrics and multi-row handling
@@ -5217,15 +5709,16 @@ def build_pptx_from_slides(slides: List[Dict[str, Any]], out_path: str, *, theme
             # Fit head/tail to stay within block without overflow
             h_len = len(head or lab)
             head_size = 18 if h_len <= 28 else (16 if h_len <= 42 else 15)
-            head_rgb = _contrast_text(block_col)
+            card_lum = 0.2126 * block_col[0] + 0.7152 * block_col[1] + 0.0722 * block_col[2]
+            head_rgb = (255, 255, 255) if card_lum < 175 else _contrast_text(block_col)
             r1 = p.add_run(); r1.text = head or lab; r1.font.size = Pt(head_size); r1.font.bold = True; r1.font.color.rgb = RGBColor(*head_rgb)
             if tail:
                 t_len = len(tail)
                 tail_size = 14 if t_len <= 60 else 13
                 p2 = tf.add_paragraph(); p2.alignment = PP_ALIGN.LEFT
                 base_tail = pal.get("muted", pal.get("text", head_rgb))
-                if _is_dark_rgb(block_col):
-                    tail_rgb = (235, 244, 255) if head_rgb == (255, 255, 255) else head_rgb
+                if card_lum < 175 or _is_dark_rgb(block_col):
+                    tail_rgb = (232, 242, 255)
                 else:
                     tail_rgb = base_tail if not _is_dark_rgb(base_tail) else pal.get("text", (24, 24, 27))
                 r2 = p2.add_run(); r2.text = tail; r2.font.size = Pt(tail_size); r2.font.color.rgb = RGBColor(*tail_rgb)
@@ -5576,6 +6069,18 @@ def build_pptx_from_slides(slides: List[Dict[str, Any]], out_path: str, *, theme
             head, tail = _split_head_tail(txt)
             head = (head or txt).strip()
             tail = (tail or "").strip()
+            if not tail:
+                label_blob = f"{topic_src} {head}".lower()
+                explainer_by_keyword = [
+                    (("peer support", "Connect people with shared experiences through facilitated groups, mutual encouragement, and practical coping strategies.")),
+                    (("workshop", "Build practical knowledge and confidence through guided sessions, discussion, and reusable support tools.")),
+                    (("counsel", "Provide confidential, person-centered guidance that helps participants understand options and choose next steps.")),
+                    (("check-in", "Maintain regular contact to identify changing needs early, reinforce progress, and connect people to further support.")),
+                    (("assessment", "Gather relevant information to clarify needs, prioritize action, and establish a baseline for follow-up.")),
+                    (("implement", "Put the selected approach into practice with clear ownership, coordinated activities, and a consistent delivery rhythm.")),
+                    (("evaluate", "Review evidence and feedback to determine what is working, identify gaps, and improve the next iteration.")),
+                ]
+                tail = next((copy for keys, copy in explainer_by_keyword if any(key in label_blob for key in keys)), "Translate this strategy into coordinated action, measurable progress, and sustained outcomes.")
 
             _add_textbox(
                 s,
@@ -5777,7 +6282,9 @@ def build_pptx_from_slides(slides: List[Dict[str, Any]], out_path: str, *, theme
         if sub:
             _add_textbox(s, 1.0, 1.8, 10.8, 0.7, sub, font_size_pt=18, color=pal.get("muted", (71,85,105)), align="center", word_wrap=True, auto_fit=True)
 
-        items = [str(x).strip() for x in (points or []) if str(x).strip()] or ["Step 1", "Step 2", "Step 3", "Step 4"]
+        items = [str(x).strip() for x in (points or []) if str(x).strip()]
+        if not items:
+            items = _synthesize_topic_bullets(title_txt)[:4]
         n = min(6, max(4, len(items)))
         STEP_COLS = _step_colors()
 
@@ -6064,12 +6571,11 @@ def build_pptx_from_slides(slides: List[Dict[str, Any]], out_path: str, *, theme
             ]
 
         def _extract_title_desc(it: Any) -> tuple[str, str]:
-            if isinstance(it, dict):
-                lab = str(it.get("label") or it.get("title") or "").strip()
-                desc = str(it.get("description") or "").strip()
-                return lab, desc
-            head, tail = _split_head_tail(str(it or "").strip())
-            return (head or str(it or "").strip()), tail
+            return _extract_head_tail_any(
+                it,
+                head_keys=("label", "title", "heading", "header", "name", "step"),
+                tail_keys=("description", "body", "desc", "details", "text"),
+            )
 
         items: List[tuple[str, bool, str, str]] = []
         n = min(6, max(4, len(raw_items)))
@@ -6227,12 +6733,11 @@ def build_pptx_from_slides(slides: List[Dict[str, Any]], out_path: str, *, theme
 
 
         def _extract_title_desc(it: Any) -> tuple[str, str]:
-            if isinstance(it, dict):
-                lab = str(it.get("label") or it.get("title") or "").strip()
-                desc = str(it.get("description") or "").strip()
-                return lab, desc
-            head, tail = _split_head_tail(str(it or "").strip())
-            return (head or str(it or "").strip()), tail
+            return _extract_head_tail_any(
+                it,
+                head_keys=("label", "title", "heading", "header", "name", "step"),
+                tail_keys=("description", "body", "desc", "details", "text"),
+            )
 
         items: List[tuple[str, bool, str, str]] = []
         n = min(6, max(4, len(raw_items)))
@@ -6456,12 +6961,11 @@ def build_pptx_from_slides(slides: List[Dict[str, Any]], out_path: str, *, theme
             return str(fallback)
 
         def _extract_title_desc(it: Any) -> tuple[str, str]:
-            if isinstance(it, dict):
-                lab = str(it.get("label") or it.get("title") or "").strip()
-                desc = str(it.get("description") or "").strip()
-                return lab, desc
-            head, tail = _split_head_tail(str(it or "").strip())
-            return (head or str(it or "").strip()), tail
+            return _extract_head_tail_any(
+                it,
+                head_keys=("label", "title", "heading", "header", "name", "step"),
+                tail_keys=("description", "body", "desc", "details", "text"),
+            )
 
         items: List[tuple[str, bool, str, str]] = []
         n = min(6, max(4, len(raw_items)))
@@ -6637,8 +7141,11 @@ def build_pptx_from_slides(slides: List[Dict[str, Any]], out_path: str, *, theme
                 lab = str(it.get("label") or it.get("title") or "").strip()
                 desc = str(it.get("description") or "").strip()
             else:
-                head, tail = _split_head_tail(str(it or "").strip())
-                lab, desc = (head or str(it or "").strip()), tail
+                lab, desc = _extract_head_tail_any(
+                    it,
+                    head_keys=("label", "title", "heading", "header", "name", "step"),
+                    tail_keys=("description", "body", "desc", "details", "text"),
+                )
             yr, show_yr = _timeline_label_for_item(it, idx, items_src, "callout_chevrons")
             items.append((yr, show_yr, lab, desc))
         if len(items) < 4:
@@ -6712,7 +7219,7 @@ def build_pptx_from_slides(slides: List[Dict[str, Any]], out_path: str, *, theme
                 card_y + 0.16,
                 card_w - 0.24,
                 0.40,
-                _shorten(lab or "", 26),
+                lab or "",
                 font_size_pt=14,
                 bold=True,
                 color=(255, 255, 255),
@@ -6779,8 +7286,11 @@ def build_pptx_from_slides(slides: List[Dict[str, Any]], out_path: str, *, theme
                 lab = str(it.get("label") or it.get("title") or "").strip()
                 desc = str(it.get("description") or "").strip()
             else:
-                head, tail = _split_head_tail(str(it or "").strip())
-                lab, desc = (head or str(it or "").strip()), tail
+                lab, desc = _extract_head_tail_any(
+                    it,
+                    head_keys=("label", "title", "heading", "header", "name", "step"),
+                    tail_keys=("description", "body", "desc", "details", "text"),
+                )
             yr, show_yr = _timeline_label_for_item(it, idx, items_src, "strip_columns")
             items.append((yr, show_yr, lab, desc))
         if len(items) < 4:
@@ -6847,7 +7357,7 @@ def build_pptx_from_slides(slides: List[Dict[str, Any]], out_path: str, *, theme
                 col_top + 0.90,
                 2.20,
                 0.42,
-                _shorten(lab or "", 22),
+                lab or "",
                 font_size_pt=14,
                 bold=True,
                 color=col,
@@ -6914,8 +7424,11 @@ def build_pptx_from_slides(slides: List[Dict[str, Any]], out_path: str, *, theme
                 lab = str(it.get("label") or it.get("title") or "").strip()
                 desc = str(it.get("description") or "").strip()
             else:
-                head, tail = _split_head_tail(str(it or "").strip())
-                lab, desc = (head or str(it or "").strip()), tail
+                lab, desc = _extract_head_tail_any(
+                    it,
+                    head_keys=("label", "title", "heading", "header", "name", "step"),
+                    tail_keys=("description", "body", "desc", "details", "text"),
+                )
             yr, show_yr = _timeline_label_for_item(it, idx, items_src, "arc_progress")
             items.append((yr, show_yr, lab, desc))
         if len(items) < 4:
@@ -6926,12 +7439,11 @@ def build_pptx_from_slides(slides: List[Dict[str, Any]], out_path: str, *, theme
         items = items[:n]
         STEP_COLS = _step_colors()
 
-        # Left arc (polyline approximation)
-        year_x = 0.10
-        year_w = 0.78
-
-        arc_outer_x = 1.25
-        arc_inner_x = 0.98
+        # Keep years and the arc close to the donut column; use a dense smooth polyline.
+        year_x = 0.92
+        year_w = 0.72
+        arc_x = 1.82
+        arc_bow = 0.18
 
         # Nodes + right content layout (auto-fit vertical space)
         col_x = 2.35
@@ -6940,7 +7452,6 @@ def build_pptx_from_slides(slides: List[Dict[str, Any]], out_path: str, *, theme
 
         top_content_y = 2.75
         bottom_margin = 0.60
-        # Reserve room for bar + label block so nothing overflows.
         bottom_content_y = SLIDE_H_IN - bottom_margin
         if n > 1:
             row_h = (bottom_content_y - top_content_y) / float(n - 1)
@@ -6949,17 +7460,14 @@ def build_pptx_from_slides(slides: List[Dict[str, Any]], out_path: str, *, theme
         row_h = max(0.92, min(1.18, row_h))
         start_y = top_content_y
 
-        top_y = start_y - 0.55
-        bot_y = start_y + (n - 1) * row_h + 0.15
-        mid_x = arc_inner_x
-        arc_x = arc_outer_x
-        segs = 12
+        top_y = start_y
+        bot_y = start_y + (n - 1) * row_h
+        segs = 32
         prev = (arc_x, top_y)
         for j in range(1, segs + 1):
             t = j / segs
             y = top_y + (bot_y - top_y) * t
-            # simple bow to the left
-            x = arc_x - (arc_x - mid_x) * math.sin(math.pi * t)
+            x = arc_x - arc_bow * math.sin(math.pi * t)
             ln = s.shapes.add_connector(MSO_CONNECTOR_TYPE.STRAIGHT, Inches(prev[0]), Inches(prev[1]), Inches(x), Inches(y))
             try:
                 ln.line.color.rgb = RGBColor(15, 23, 42)
@@ -7001,7 +7509,7 @@ def build_pptx_from_slides(slides: List[Dict[str, Any]], out_path: str, *, theme
                 y - 0.28,
                 8.8,
                 0.32,
-                _shorten(lab or "", 36),
+                lab or "",
                 font_size_pt=16,
                 bold=True,
                 color=pal.get("text", (15, 23, 42)),
@@ -7079,7 +7587,7 @@ def build_pptx_from_slides(slides: List[Dict[str, Any]], out_path: str, *, theme
         # Items and layout metrics with fit-to-available-height
         items = [str(x).strip() for x in (points or []) if str(x).strip()]
         if not items:
-            items = ["Step 1", "Step 2", "Step 3", "Step 4"]
+            items = _synthesize_topic_bullets(title_txt)[:4]
         n = max(4, len(items))
         x = 1.8
         top = 2.15
@@ -7117,7 +7625,7 @@ def build_pptx_from_slides(slides: List[Dict[str, Any]], out_path: str, *, theme
 
         items = [str(x).strip() for x in (points or []) if str(x).strip()][:6]
         if not items:
-            items = ["Step 1", "Step 2", "Step 3", "Step 4"]
+            items = _synthesize_topic_bullets(title_txt)[:4]
 
         for i, lab in enumerate(items, start=1):
             cy = y_start + (i - 1) * row_h
@@ -7149,7 +7657,7 @@ def build_pptx_from_slides(slides: List[Dict[str, Any]], out_path: str, *, theme
             _add_textbox(s, 1.0, 1.8, 10.8, 0.5, sub, font_size_pt=18, color=pal.get("muted", (71,85,105)), align="center", word_wrap=True, auto_fit=True)
         items = [str(x).strip() for x in (points or []) if str(x).strip()]
         if not items:
-            items = ["Step 1", "Step 2", "Step 3", "Step 4"]
+            items = _synthesize_topic_bullets(title_txt)[:4]
         n = min(6, max(4, len(items)))
         STEP_COLS = _step_colors()
 
@@ -7357,7 +7865,7 @@ def build_pptx_from_slides(slides: List[Dict[str, Any]], out_path: str, *, theme
         table_obj = c.get("table") or {}
         left = table_obj.get("left") or {}
         right = table_obj.get("right") or {}
-        headers = [left.get("heading") or "Option A", right.get("heading") or "Option B"]
+        headers = [left.get("heading") or "Current approach", right.get("heading") or "Alternative approach"]
         left_pts = [str(x) for x in (left.get("points") or [])]
         right_pts = [str(x) for x in (right.get("points") or [])]
         variant_raw = str(c.get("comparison_variant") or c.get("table_variant") or c.get("variant") or "").strip().lower()
@@ -7461,8 +7969,8 @@ def build_pptx_from_slides(slides: List[Dict[str, Any]], out_path: str, *, theme
             right_x = margin_x + col_w + gap_x
 
             for x0, hdr, pts, accent in [
-                (left_x, headers_in[0] if headers_in else "Option A", lp, pal.get("primary", (59, 130, 246))),
-                (right_x, headers_in[1] if len(headers_in) > 1 else "Option B", rp, pal.get("secondary", pal.get("primary", (59, 130, 246)))),
+                (left_x, headers_in[0] if headers_in else "Current approach", lp, pal.get("primary", (59, 130, 246))),
+                (right_x, headers_in[1] if len(headers_in) > 1 else "Alternative approach", rp, pal.get("secondary", pal.get("primary", (59, 130, 246)))),
             ]:
                 card = slide.shapes.add_shape(MsoShape.ROUNDED_RECTANGLE, Inches(x0), Inches(cont_y), Inches(col_w), Inches(cont_h))
                 card.fill.solid(); card.fill.fore_color.rgb = RGBColor(*pal.get("bg", (255, 255, 255)))
@@ -7509,6 +8017,39 @@ def build_pptx_from_slides(slides: List[Dict[str, Any]], out_path: str, *, theme
             left_vals = [str(x).strip() for x in (lp or []) if str(x).strip()]
             right_vals = [str(x).strip() for x in (rp or []) if str(x).strip()]
 
+            comparison_blob = " ".join([
+                str(sl.get("title") or ""),
+                str(cobj.get("title") or ""),
+                " ".join(headers_in or []),
+            ]).lower()
+            factor_overlap = sum(1 for factor in factors if factor.strip().lower() in {value.lower() for value in left_vals})
+            if factor_overlap >= max(1, len(factors) // 2):
+                factors = []
+            if not factors and any(k in comparison_blob for k in {"support", "mental health", "wellbeing", "strategy", "strategies"}):
+                factors = ["Resource access", "Support timing", "Awareness and education", "Continuity of care"]
+                left_vals = [
+                    "Services are limited or difficult to reach",
+                    "Help is mostly provided after problems become urgent",
+                    "Few structured programs make needs visible",
+                    "Follow-up depends on individual initiative",
+                ]
+                right_vals = [
+                    "Accessible mental health resources",
+                    "Ongoing support and training",
+                    "Awareness and education initiatives",
+                    "Planned follow-up with clear ownership",
+                ]
+            elif not factors:
+                source_left = left_vals[:4]
+                source_right = right_vals[:4]
+                factors = ["Access and reach", "Operating approach", "Capabilities", "Outcomes"]
+                left_vals = [f"Current approach: {value}" for value in source_left]
+                right_vals = [f"Alternative approach: {value}" for value in source_right]
+                while len(left_vals) < 4:
+                    left_vals.append("Current approach has limited consistency or coverage")
+                while len(right_vals) < 4:
+                    right_vals.append("Alternative approach improves consistency, coverage, or impact")
+
             row_n = max(len(left_vals), len(right_vals), len(factors), 4)
             max_rows = 8
             if takeaway and sub:
@@ -7539,7 +8080,7 @@ def build_pptx_from_slides(slides: List[Dict[str, Any]], out_path: str, *, theme
                     else:
                         li_scope = _scope_from_text(li)
                         ri_scope = _scope_from_text(ri)
-                        fi = li_scope or ri_scope or f"Scope {i + 1}"
+                        fi = li_scope or ri_scope or ["Access and reach", "Operating approach", "Capabilities", "Outcomes", "Evidence", "Sustainability"][i % 6]
 
                 fact_pad.append(fi)
                 left_pad.append(li)
@@ -7601,8 +8142,8 @@ def build_pptx_from_slides(slides: List[Dict[str, Any]], out_path: str, *, theme
 
             for x0, w0, hdr, hcol in [
                 (x_factor, left_w, "Comparison Factors", factor_hdr_rgb),
-                (x_l, col_w, headers_in[0] if headers_in else "Option A", left_hdr_rgb),
-                (x_r, col_w, headers_in[1] if len(headers_in) > 1 else "Option B", right_hdr_rgb),
+                (x_l, col_w, headers_in[0] if headers_in else "Current approach", left_hdr_rgb),
+                (x_r, col_w, headers_in[1] if len(headers_in) > 1 else "Alternative approach", right_hdr_rgb),
             ]:
                 hdr_shape = slide.shapes.add_shape(MsoShape.ROUNDED_RECTANGLE, Inches(x0), Inches(grid_y), Inches(w0), Inches(hdr_h))
                 hdr_shape.fill.solid(); hdr_shape.fill.fore_color.rgb = RGBColor(*hcol)
@@ -7666,7 +8207,7 @@ def build_pptx_from_slides(slides: List[Dict[str, Any]], out_path: str, *, theme
                     else:
                         li_scope = _scope_from_text(li)
                         ri_scope = _scope_from_text(ri)
-                        fi = li_scope or ri_scope or f"Scope {i + 1}"
+                        fi = li_scope or ri_scope or ["Access and reach", "Operating approach", "Capabilities", "Outcomes", "Evidence", "Sustainability"][i % 6]
 
                 left_pad.append(li)
                 right_pad.append(ri)
@@ -7727,8 +8268,8 @@ def build_pptx_from_slides(slides: List[Dict[str, Any]], out_path: str, *, theme
             r_cut.fill.solid(); r_cut.fill.fore_color.rgb = RGBColor(*bg_rgb)
             r_cut.line.fill.background(); r_cut.rotation = 270
 
-            _add_textbox(slide, x_l + 0.80, grid_y + 0.26, side_w - 0.95, 0.48, headers_in[0] if headers_in else "Option A", font_size_pt=22, bold=True, color=_contrast_text(left_hdr_rgb), word_wrap=True, auto_fit=True)
-            _add_textbox(slide, x_r + 0.80, grid_y + 0.26, side_w - 0.95, 0.48, headers_in[1] if len(headers_in) > 1 else "Option B", font_size_pt=22, bold=True, color=_contrast_text(right_hdr_rgb), word_wrap=True, auto_fit=True)
+            _add_textbox(slide, x_l + 0.80, grid_y + 0.26, side_w - 0.95, 0.48, headers_in[0] if headers_in else "Current approach", font_size_pt=22, bold=True, color=_contrast_text(left_hdr_rgb), word_wrap=True, auto_fit=True)
+            _add_textbox(slide, x_r + 0.80, grid_y + 0.26, side_w - 0.95, 0.48, headers_in[1] if len(headers_in) > 1 else "Alternative approach", font_size_pt=22, bold=True, color=_contrast_text(right_hdr_rgb), word_wrap=True, auto_fit=True)
             _add_textbox(slide, x_c + 0.20, grid_y + 0.30, factor_w - 0.40, 0.40, "VS", font_size_pt=30, bold=True, color=_contrast_text(vs_hdr_rgb), word_wrap=True, auto_fit=True)
 
             # Body columns and rows
@@ -7772,7 +8313,7 @@ def build_pptx_from_slides(slides: List[Dict[str, Any]], out_path: str, *, theme
         for cidx in range(2):
             cell = table.cell(0, cidx)
             cell.fill.solid(); cell.fill.fore_color.rgb = RGBColor(*header_rgb)
-            _set_cell_text(cell, headers[cidx] or ("Option A" if cidx == 0 else "Option B"), size=20, bold=True, align_center=True, color=(255, 255, 255))
+            _set_cell_text(cell, headers[cidx] or ("Current approach" if cidx == 0 else "Alternative approach"), size=20, bold=True, align_center=True, color=(255, 255, 255))
         # Populate body rows with text and zebra fills
         # Body text should be dark against the light table fills across themes
         body_rgb = (31, 41, 55)
@@ -7834,7 +8375,17 @@ def build_pptx_from_slides(slides: List[Dict[str, Any]], out_path: str, *, theme
     def _infographic_items(sl) -> tuple[str, List[str], Dict[str, Any]]:
         c = _content(sl)
         title = (sl.get("title") or "Overview").strip() or "Overview"
-        bullets = [str(x).strip() for x in (c.get("bullets") or []) if str(x).strip()]
+        raw_bullets = c.get("bullets") or []
+        bullets: List[str] = []
+        for raw in raw_bullets:
+            if isinstance(raw, dict):
+                label = str(raw.get("label") or raw.get("title") or raw.get("heading") or raw.get("name") or "").strip()
+                desc = str(raw.get("description") or raw.get("desc") or raw.get("details") or raw.get("body") or raw.get("text") or "").strip()
+                value = f"{label} — {desc}" if label and desc else (label or desc)
+            else:
+                value = str(raw or "").strip()
+            if value:
+                bullets.append(value)
         return title, bullets, c
 
     def _infer_infographic_intent(title: str, content: Dict[str, Any]) -> str:
@@ -8092,7 +8643,7 @@ def build_pptx_from_slides(slides: List[Dict[str, Any]], out_path: str, *, theme
         return "\n".join(lines[:max_lines] if max_lines else lines), int(min_font_pt)
 
     def _render_impact_map(simple: bool, sl) -> None:
-        title, bullets, content = _infographic_items(sl)
+        title, bullets, content = _impact_map_norm_items(sl)
         if not bullets:
             bullets = _synthesize_topic_bullets(title)[:5]
         n = max(3, min(5, len(bullets)))
@@ -8251,18 +8802,51 @@ def build_pptx_from_slides(slides: List[Dict[str, Any]], out_path: str, *, theme
                     # impacting the rest of the layout.
                     continue
 
-    def _impact_map_norm_items(sl) -> tuple[str, List[str], Dict[str, Any]]:
+    def _impact_map_norm_items(sl) -> tuple[str, List[Any], Dict[str, Any]]:
         title, bullets, content = _infographic_items(sl)
         if not bullets:
             bullets = _synthesize_topic_bullets(title)[:6]
-        items = [str(x).strip() for x in (bullets or []) if str(x).strip()]
+
+        items: List[Any] = []
+        for raw in (bullets or [])[:6]:
+            if isinstance(raw, dict):
+                label = str(raw.get("label") or raw.get("title") or raw.get("heading") or raw.get("name") or "").strip()
+                desc = str(raw.get("description") or raw.get("desc") or raw.get("details") or raw.get("body") or raw.get("text") or "").strip()
+                if label and desc:
+                    items.append(f"{label} — {desc}")
+                elif label or desc:
+                    items.append(label or desc)
+            else:
+                value = str(raw or "").strip()
+                if value:
+                    items.append(value)
+
         items = _sanitize_infographic_items(title, items[:6])
         if len(items) < 3:
             items = (items + _synthesize_topic_bullets(title))[:3]
         return (title or "Impact Map"), items, (content or {})
 
-    def _hub_spoke_items(sl, *, target_n: int = 6) -> tuple[str, List[str], Dict[str, Any]]:
+    def _hub_spoke_items(sl, *, target_n: int = 6) -> tuple[str, List[Any], Dict[str, Any]]:
         title, items, content = _impact_map_norm_items(sl)
+        topic_blob = " ".join([
+            str(title or ""),
+            str(content.get("title") or "") if isinstance(content, dict) else "",
+            " ".join(str(item) for item in (items or [])),
+        ]).lower()
+        if target_n == 4 and any(k in topic_blob for k in {"support", "mental health", "wellbeing", "well-being", "strategy", "strategies"}):
+            items = [
+                {"label": "Access and reach", "description": "Track whether people can find, afford, and use the right support when they need it."},
+                {"label": "Response time", "description": "Measure how quickly services respond and connect people to appropriate help."},
+                {"label": "Engagement and continuity", "description": "Monitor participation, follow-up, and whether support continues beyond the first contact."},
+                {"label": "Wellbeing outcomes", "description": "Evaluate changes in wellbeing, daily functioning, recovery, and sustained participation."},
+            ]
+        elif target_n == 4 and not all(isinstance(item, dict) for item in (items or [])):
+            items = [
+                {"label": "Reach and adoption", "description": "Measure who is using the approach and how consistently it is being adopted."},
+                {"label": "Operational performance", "description": "Track speed, quality, and reliability across the core workflow."},
+                {"label": "Experience and engagement", "description": "Monitor participation, satisfaction, and the quality of interactions."},
+                {"label": "Business impact", "description": "Connect the initiative to measurable outcomes, value, and long-term improvement."},
+            ]
         out = list(items or [])
         if len(out) < target_n:
             synth = [str(x).strip() for x in (_synthesize_topic_bullets(title) or []) if str(x).strip()]
@@ -8272,7 +8856,7 @@ def build_pptx_from_slides(slides: List[Dict[str, Any]], out_path: str, *, theme
                 if s2 and s2 not in out:
                     out.append(s2)
         if not out:
-            out = ["Spoke 1", "Spoke 2", "Spoke 3", "Spoke 4", "Spoke 5", "Spoke 6"]
+            out = _synthesize_topic_bullets(title)[:target_n]
         if len(out) >= target_n:
             out = out[:target_n]
         else:
@@ -8405,7 +8989,7 @@ def build_pptx_from_slides(slides: List[Dict[str, Any]], out_path: str, *, theme
                 y + 0.16,
                 tw,
                 node_h - 0.25,
-                _shorten(str(text or "").strip(), 64),
+                str(text or "").strip(),
                 font_size_pt=14,
                 bold=True,
                 color=pal.get("text", (15, 23, 42)),
@@ -8518,7 +9102,7 @@ def build_pptx_from_slides(slides: List[Dict[str, Any]], out_path: str, *, theme
 
         def _draw_node(*, x: float, y: float, idx: int, text: str, align_left: bool) -> None:
             col = step_cols[idx % len(step_cols)]
-            head, tail = _split_head_tail(str(text or "").strip())
+            head, tail = _extract_head_tail_any(text)
             head_txt = (head or str(text or "")).strip() or f"Option {idx + 1}"
             body_txt = (tail or "").strip()
             if body_txt and len(body_txt.split()) > 12:
@@ -8640,13 +9224,13 @@ def build_pptx_from_slides(slides: List[Dict[str, Any]], out_path: str, *, theme
 
         for idx, (px, py, col_idx) in enumerate(panel_specs):
             col = step_cols[col_idx % len(step_cols)]
-            head, tail = _split_head_tail(str(items[idx] or ""))
+            head, tail = _extract_head_tail_any(items[idx])
             heading = (head or str(items[idx] or "")).strip() or f"Section {letters[idx]}"
-            body = (tail or "").strip() or "Make a big impact with professional slides, charts, infographics and more."
+            body = (tail or "").strip() or f"Explain how {heading.lower()} contributes to {title.lower()} and the intended outcome."
             is_top = idx in (0, 1)
             words = body.split()
-            if len(words) > (9 if is_top else 11):
-                body = " ".join(words[: (9 if is_top else 11)]).rstrip(" ,.;:-") + "."
+            if len(words) > 18:
+                body = " ".join(words[:18]).rstrip(" ,.;:-") + "."
 
             panel = s.shapes.add_shape(MsoShape.ROUNDED_RECTANGLE, Inches(px), Inches(py), Inches(panel_w), Inches(panel_h))
             panel.fill.solid(); panel.fill.fore_color.rgb = RGBColor(*bg_rgb)
@@ -8676,8 +9260,8 @@ def build_pptx_from_slides(slides: List[Dict[str, Any]], out_path: str, *, theme
                 px + 1.00,
                 py + (0.90 if is_top else 1.55),
                 panel_w - 1.30,
-                0.45,
-                _shorten(heading.upper(), 32),
+                0.58,
+                heading.upper(),
                 font_size_pt=15,
                 bold=True,
                 color=text_rgb,
@@ -8690,7 +9274,7 @@ def build_pptx_from_slides(slides: List[Dict[str, Any]], out_path: str, *, theme
                 px + 1.00,
                 py + (1.28 if is_top else 1.98),
                 panel_w - 1.30,
-                (0.48 if is_top else 0.70),
+                (0.86 if is_top else 0.92),
                 body,
                 font_size_pt=12,
                 bold=False,
@@ -8722,12 +9306,12 @@ def build_pptx_from_slides(slides: List[Dict[str, Any]], out_path: str, *, theme
         ring_mask.fill.solid(); ring_mask.fill.fore_color.rgb = RGBColor(*bg_rgb)
         ring_mask.line.fill.background()
 
-        core_d = 2.22
+        core_d = 2.42
         core = s.shapes.add_shape(MsoShape.OVAL, Inches(cx - core_d / 2.0), Inches(cy - core_d / 2.0), Inches(core_d), Inches(core_d))
         core.fill.solid(); core.fill.fore_color.rgb = RGBColor(*bg_rgb)
         core.line.fill.background()
         tfc = core.text_frame
-        tfc.clear(); tfc.word_wrap = False; tfc.auto_size = MSO_AUTO_SIZE.TEXT_TO_FIT_SHAPE
+        tfc.clear(); tfc.word_wrap = True; tfc.auto_size = MSO_AUTO_SIZE.TEXT_TO_FIT_SHAPE
         try:
             tfc.vertical_anchor = MSO_ANCHOR.MIDDLE
             tfc.margin_left = Pt(2)
@@ -8737,8 +9321,8 @@ def build_pptx_from_slides(slides: List[Dict[str, Any]], out_path: str, *, theme
         except Exception:
             pass
         pc = tfc.paragraphs[0]; pc.alignment = PP_ALIGN.CENTER
-        center_txt = _shorten(hub.upper(), 28)
-        wrapped_c, fs_c = _fit_text_no_midword(center_txt, box_w_in=core_d * 0.90, box_h_in=core_d * 0.78, base_font_pt=24, min_font_pt=13, max_lines=3)
+        center_txt = hub.upper()
+        wrapped_c, fs_c = _fit_text_no_midword(center_txt, box_w_in=core_d * 0.88, box_h_in=core_d * 0.84, base_font_pt=21, min_font_pt=10, max_lines=4)
         rc = pc.add_run(); rc.text = wrapped_c
         rc.font.size = Pt(fs_c)
         rc.font.bold = True
@@ -8962,192 +9546,166 @@ def build_pptx_from_slides(slides: List[Dict[str, Any]], out_path: str, *, theme
     def _render_hub_spoke_diamond_capsules_4(sl) -> None:
         title, items, content = _hub_spoke_items(sl, target_n=4)
         s = prs.slides.add_slide(blank); apply_bg(s)
-
         primary_rgb = pal.get("primary", (59, 130, 246))
-        secondary_rgb = pal.get("secondary", _blend_rgb(primary_rgb, (255, 255, 255), 0.50))
+        secondary_rgb = pal.get("secondary", _blend_rgb(primary_rgb, (255, 255, 255), 0.45))
         bg_rgb = pal.get("bg", (255, 255, 255))
-        frame_rgb = _shade(primary_rgb, -4)
-        panel_rgb = bg_rgb
-        text_rgb = pal.get("text", (30, 30, 30))
-
-        tag_rgb = _blend_rgb(primary_rgb, secondary_rgb, 0.22)
-        tag_text_rgb = _contrast_text(tag_rgb)
-        dot_rgb = _blend_rgb(secondary_rgb, primary_rgb, 0.32)
-        dot_text_rgb = pal.get("muted", _contrast_text(dot_rgb))
-
-        orange_rgb = (247, 97, 0)
-        yellow_rgb = (231, 184, 62)
-        teal_rgb = (49, 150, 176)
-        lime_rgb = (194, 198, 0)
-        topic_label = _shorten((str(title or "").strip() or "this topic"), 34)
+        title_rgb = _shade(primary_rgb, -32)
+        subtitle_rgb = pal.get("muted", _shade(title_rgb, 35))
+        head_rgb = _shade(primary_rgb, -8)
+        body_rgb = pal.get("text", (36, 46, 78))
 
         item_heads: List[str] = []
         item_bodies: List[str] = []
         for idx in range(4):
-            head, tail = _split_head_tail(str(items[idx] or ""))
-            heading = (head or str(items[idx] or "")).strip() or f"Main idea {idx + 1}"
-            heading = _shorten(heading, 34)
-
-            body = (tail or "").strip()
-            if not body:
-                body = f"Focus on {heading.lower()} to strengthen {topic_label.lower()} outcomes."
-
-            words = body.split()
-            if len(words) > 12:
-                body = " ".join(words[:12]).rstrip(" ,.;:-")
-
+            head, tail = _extract_head_tail_any(items[idx])
+            heading = re.sub(r"\s+", " ", str(head or items[idx] or "")).strip() or f"Step {idx + 1}"
+            body = re.sub(r"\s+", " ", str(tail or "")).strip()
+            if len(body.split()) < 5:
+                body = f"Define actions, ownership, and controls to make {heading.lower()} measurable and repeatable."
             item_heads.append(heading)
             item_bodies.append(body)
 
-        raw_topic = re.sub(r"\s+", " ", str(title or "")).strip()
-        blocked_topics = {"", "hub & spoke", "hub and spoke", "impact map", "infographic", "overview"}
-        topic_key = raw_topic.lower()
-        if topic_key in blocked_topics:
-            raw_topic = ""
+        subtitle = re.sub(r"\s+", " ", str(content.get("subtitle") or "")).strip()
+        if not subtitle:
+            subtitle = "From detection to prevention through coordinated controls"
 
-        tag_title = raw_topic if raw_topic else ""
-        if not tag_title:
-            fallback_title = " / ".join([h for h in item_heads[:2] if h])
-            tag_title = _shorten(fallback_title, 52) if fallback_title else "Infographic"
+        title_raw = re.sub(r"\s+", " ", str(title or "")).strip() or "Strategic Roadmap"
+        title_fit, title_fs = _fit_text_no_midword(
+            title_raw,
+            box_w_in=12.25,
+            box_h_in=1.28,
+            base_font_pt=50,
+            min_font_pt=28,
+            max_lines=2,
+            width_factor=0.98,
+            height_factor=0.95,
+        )
+        title_lines = max(1, len([ln for ln in str(title_fit).split("\n") if ln.strip()]))
+        title_y = 0.40
+        title_h = 0.92 if title_lines == 1 else 1.28
+        subtitle_h = 0.46
+        subtitle_y = title_y + title_h + 0.08
+        ribbon_y = subtitle_y + subtitle_h + 0.24
 
-        def _flat(shape) -> None:
-            try:
-                shape.shadow.inherit = False
-                shape.shadow.visible = False
-            except Exception:
-                pass
+        _add_textbox(
+            s,
+            0.55,
+            title_y,
+            12.25,
+            title_h,
+            title_fit,
+            font_size_pt=title_fs,
+            bold=True,
+            color=title_rgb,
+            align="center",
+            word_wrap=True,
+            auto_fit=True,
+        )
+        _add_textbox(
+            s,
+            0.80,
+            subtitle_y,
+            11.80,
+            subtitle_h,
+            subtitle,
+            font_size_pt=18,
+            bold=False,
+            color=subtitle_rgb,
+            align="center",
+            word_wrap=True,
+            auto_fit=True,
+        )
 
-        frame = s.shapes.add_shape(MsoShape.RECTANGLE, Inches(0), Inches(0), Inches(SLIDE_W_IN), Inches(SLIDE_H_IN))
-        frame.fill.solid(); frame.fill.fore_color.rgb = RGBColor(*frame_rgb)
-        frame.line.fill.background(); _flat(frame)
-
-        panel = s.shapes.add_shape(MsoShape.RECTANGLE, Inches(0.30), Inches(0.82), Inches(SLIDE_W_IN - 0.60), Inches(SLIDE_H_IN - 0.98))
-        panel.fill.solid(); panel.fill.fore_color.rgb = RGBColor(*panel_rgb)
-        panel.line.fill.background(); _flat(panel)
-
-        tag_x = 0.05
-        tag_w = max(4.10, min(6.80, (SLIDE_W_IN - 1.15) - tag_x - 0.18))
-        tag = s.shapes.add_shape(MsoShape.ROUNDED_RECTANGLE, Inches(tag_x), Inches(0.42), Inches(tag_w), Inches(0.78))
-        tag.fill.solid(); tag.fill.fore_color.rgb = RGBColor(*tag_rgb)
-        tag.line.fill.background(); _flat(tag)
-        tft = tag.text_frame
-        tft.clear(); tft.word_wrap = True; tft.auto_size = MSO_AUTO_SIZE.TEXT_TO_FIT_SHAPE
-        try:
-            tft.vertical_anchor = MSO_ANCHOR.MIDDLE
-            tft.margin_left = Pt(10); tft.margin_right = Pt(10)
-            tft.margin_top = Pt(0); tft.margin_bottom = Pt(0)
-        except Exception:
-            pass
-        pt = tft.paragraphs[0]; pt.alignment = PP_ALIGN.LEFT
-        rt = pt.add_run(); rt.text = tag_title
-        rt.font.size = Pt(20); rt.font.bold = True; rt.font.color.rgb = RGBColor(*tag_text_rgb)
-        ra = pt.add_run(); ra.text = "   →"
-        ra.font.size = Pt(24); ra.font.bold = True; ra.font.color.rgb = RGBColor(*tag_text_rgb)
-
-        dot = s.shapes.add_shape(MsoShape.OVAL, Inches(SLIDE_W_IN - 1.15), Inches(0.52), Inches(0.76), Inches(0.76))
-        dot.fill.solid(); dot.fill.fore_color.rgb = RGBColor(*dot_rgb)
-        dot.line.fill.background(); _flat(dot)
-        dtf = dot.text_frame
-        dtf.clear(); dtf.word_wrap = False; dtf.auto_size = MSO_AUTO_SIZE.TEXT_TO_FIT_SHAPE
-        try:
-            dtf.vertical_anchor = MSO_ANCHOR.MIDDLE
-            dtf.margin_left = Pt(0); dtf.margin_right = Pt(0)
-            dtf.margin_top = Pt(0); dtf.margin_bottom = Pt(0)
-        except Exception:
-            pass
-        dp = dtf.paragraphs[0]; dp.alignment = PP_ALIGN.CENTER
-        dr = dp.add_run(); dr.text = "•••"
-        dr.font.size = Pt(14); dr.font.bold = True; dr.font.color.rgb = RGBColor(*dot_text_rgb)
-
-        pill_w, pill_h = 3.10, 0.86
-        pill_specs = [
-            (4.44, 2.00, 315, teal_rgb, item_heads[0], "✎", "end"),
-            (7.10, 2.40, 45, orange_rgb, item_heads[1], "▦", "end"),
-            (3.62, 4.14, 45, lime_rgb, item_heads[2], "☼", "start"),
-            (6.42, 4.62, 315, yellow_rgb, item_heads[3], "⚙", "start"),
+        ribbon_x = 0.25
+        ribbon_w, ribbon_h = SLIDE_W_IN - 0.50, 0.72
+        seg_w = ribbon_w / 4.0
+        seg_cols = [
+            _shade(primary_rgb, -18),
+            _blend_rgb(primary_rgb, secondary_rgb, 0.45),
+            _blend_rgb(primary_rgb, secondary_rgb, 0.22),
+            _shade(primary_rgb, -6),
         ]
 
-        for x, y, rot, col, label, icon_text, icon_pos in pill_specs:
-            pill = s.shapes.add_shape(MsoShape.ROUNDED_RECTANGLE, Inches(x), Inches(y), Inches(pill_w), Inches(pill_h))
-            pill.fill.solid(); pill.fill.fore_color.rgb = RGBColor(*col)
-            pill.line.fill.background(); pill.rotation = rot; _flat(pill)
-
-            pill_label = _shorten(str(label or "").strip(), 24)
-            tfp = pill.text_frame
-            tfp.clear(); tfp.word_wrap = True; tfp.auto_size = MSO_AUTO_SIZE.TEXT_TO_FIT_SHAPE
+        for idx in range(4):
+            sx = ribbon_x + (idx * seg_w) - (0.05 if idx else 0.0)
+            sw = seg_w + (0.05 if idx < 3 else 0.0)
+            seg = s.shapes.add_shape(MsoShape.CHEVRON, Inches(sx), Inches(ribbon_y), Inches(sw), Inches(ribbon_h))
+            seg.fill.solid(); seg.fill.fore_color.rgb = RGBColor(*seg_cols[idx])
             try:
-                tfp.vertical_anchor = MSO_ANCHOR.MIDDLE
-                if icon_pos == "end":
-                    tfp.margin_left = Pt(10); tfp.margin_right = Pt(44)
-                else:
-                    tfp.margin_left = Pt(44); tfp.margin_right = Pt(10)
-                tfp.margin_top = Pt(0); tfp.margin_bottom = Pt(0)
+                seg.line.color.rgb = RGBColor(225, 232, 246)
+                seg.line.width = Pt(1.1)
+            except Exception:
+                seg.line.fill.background()
+
+            tf = seg.text_frame
+            tf.clear(); tf.word_wrap = False; tf.auto_size = MSO_AUTO_SIZE.TEXT_TO_FIT_SHAPE
+            try:
+                tf.vertical_anchor = MSO_ANCHOR.MIDDLE
+                tf.margin_left = Pt(0); tf.margin_right = Pt(0)
+                tf.margin_top = Pt(0); tf.margin_bottom = Pt(0)
             except Exception:
                 pass
-            pp = tfp.paragraphs[0]; pp.alignment = PP_ALIGN.CENTER
-            rp = pp.add_run(); rp.text = pill_label
-            rp.font.size = Pt(11); rp.font.bold = True; rp.font.color.rgb = RGBColor(24, 24, 24)
+            p = tf.paragraphs[0]; p.alignment = PP_ALIGN.CENTER
+            r = p.add_run(); r.text = f"{idx + 1:02d}"
+            r.font.size = Pt(22); r.font.bold = True; r.font.color.rgb = RGBColor(243, 247, 255)
 
-            cxp = x + (pill_w / 2.0)
-            cyp = y + (pill_h / 2.0)
-            rr = math.radians(rot)
-            vx, vy = math.cos(rr), math.sin(rr)
-            d = (pill_w / 2.0) - (pill_h / 2.0) + 0.13
-            if icon_pos == "end":
-                icx, icy = (cxp + vx * d), (cyp + vy * d)
-            else:
-                icx, icy = (cxp - vx * d), (cyp - vy * d)
+        col_top_y = ribbon_y + ribbon_h + 0.21
+        col_h = 3.95
+        for idx in range(1, 4):
+            vx = ribbon_x + idx * seg_w
+            v = s.shapes.add_connector(MSO_CONNECTOR_TYPE.STRAIGHT, Inches(vx), Inches(col_top_y), Inches(vx), Inches(col_top_y + col_h))
+            v.line.color.rgb = RGBColor(220, 226, 238)
+            v.line.width = Pt(1.1)
 
-            ico_d = 0.66
-            ico = s.shapes.add_shape(MsoShape.OVAL, Inches(icx - ico_d / 2.0), Inches(icy - ico_d / 2.0), Inches(ico_d), Inches(ico_d))
-            ico.fill.solid(); ico.fill.fore_color.rgb = RGBColor(245, 248, 252)
-            ico.line.color.rgb = RGBColor(*col); ico.line.width = Pt(1.5); _flat(ico)
-            itf = ico.text_frame
-            itf.clear(); itf.word_wrap = False; itf.auto_size = MSO_AUTO_SIZE.TEXT_TO_FIT_SHAPE
-            try:
-                itf.vertical_anchor = MSO_ANCHOR.MIDDLE
-                itf.margin_left = Pt(0); itf.margin_right = Pt(0)
-                itf.margin_top = Pt(0); itf.margin_bottom = Pt(0)
-            except Exception:
-                pass
-            ip = itf.paragraphs[0]; ip.alignment = PP_ALIGN.CENTER
-            ir = ip.add_run(); ir.text = icon_text
-            ir.font.size = Pt(21); ir.font.bold = True; ir.font.color.rgb = RGBColor(*col)
+        for idx in range(4):
+            cx = ribbon_x + idx * seg_w + 0.34
+            cw = seg_w - 0.52
 
-        text_specs = [
-            (0.70, 1.66, 3.55, 1.28),
-            (9.30, 2.08, 3.35, 1.28),
-            (0.70, 5.38, 3.55, 1.28),
-            (9.30, 5.38, 3.35, 1.28),
-        ]
-        for idx, (x, y, w, h) in enumerate(text_specs):
-            heading = item_heads[idx]
-            body = item_bodies[idx]
+            heading_fit, heading_fs = _fit_text_no_midword(
+                item_heads[idx],
+                box_w_in=cw,
+                box_h_in=0.98,
+                base_font_pt=17,
+                min_font_pt=13,
+                max_lines=2,
+                width_factor=0.98,
+                height_factor=0.95,
+            )
+            body_fit, body_fs = _fit_text_no_midword(
+                item_bodies[idx],
+                box_w_in=cw,
+                box_h_in=2.50,
+                base_font_pt=13,
+                min_font_pt=11,
+                max_lines=5,
+                width_factor=0.98,
+                height_factor=0.95,
+            )
 
             _add_textbox(
                 s,
-                x,
-                y,
-                w,
-                0.42,
-                _shorten(heading, 34),
-                font_size_pt=19,
+                cx,
+                col_top_y + 0.54,
+                cw,
+                0.98,
+                heading_fit,
+                font_size_pt=heading_fs,
                 bold=True,
-                color=text_rgb,
+                color=head_rgb,
                 align="center",
-                word_wrap=False,
+                word_wrap=True,
                 auto_fit=True,
             )
             _add_textbox(
                 s,
-                x,
-                y + 0.42,
-                w,
-                h - 0.42,
-                body,
-                font_size_pt=12,
+                cx,
+                col_top_y + 1.47,
+                cw,
+                2.40,
+                body_fit,
+                font_size_pt=body_fs,
                 bold=False,
-                color=_shade(text_rgb, 10),
+                color=body_rgb,
                 align="center",
                 word_wrap=True,
                 auto_fit=True,
@@ -9193,7 +9751,7 @@ def build_pptx_from_slides(slides: List[Dict[str, Any]], out_path: str, *, theme
         topic_hint = re.sub(r"\s+", " ", topic_hint).strip(" ,.;:-") or topic_source
 
         def _clean_label(raw: str, idx: int) -> str:
-            h, _t = _split_head_tail(str(raw or ""))
+            h, _t = _extract_head_tail_any(raw)
             txt = (h or str(raw or "")).strip()
             txt = re.sub(r"\([^)]*\)", "", txt)
             txt = re.sub(r"\s+", " ", txt).strip(" ,.;:-")
@@ -9220,7 +9778,7 @@ def build_pptx_from_slides(slides: List[Dict[str, Any]], out_path: str, *, theme
                 lead = " ".join(str(topic_hint).split()[:2]).strip() or "Process"
                 txt = f"{lead} Focus {idx + 1}"
 
-            return _shorten(txt, 34)
+            return txt.strip()
 
         item_heads: List[str] = []
         icon_labels = ["☼", "⚓", "⎇", "◎", "◍", "◇"]
@@ -9250,7 +9808,7 @@ def build_pptx_from_slides(slides: List[Dict[str, Any]], out_path: str, *, theme
         except Exception:
             pass
         cp = center_tf.paragraphs[0]; cp.alignment = PP_ALIGN.CENTER
-        cr = cp.add_run(); cr.text = _shorten(center_label, 52)
+        cr = cp.add_run(); cr.text = center_label
         cr.font.size = Pt(19); cr.font.bold = True; cr.font.color.rgb = RGBColor(*text_rgb)
 
         pill_w, pill_h = 3.20, 0.74
@@ -9363,14 +9921,14 @@ def build_pptx_from_slides(slides: List[Dict[str, Any]], out_path: str, *, theme
 
         raw_topic = re.sub(r"\s+", " ", str(title or "")).strip()
         vertical_title = raw_topic or "Mind Map"
-        topic_label = _shorten(raw_topic or "this topic", 34)
+        topic_label = raw_topic or "this topic"
 
         item_heads: List[str] = []
         item_bodies: List[str] = []
         for idx in range(6):
-            head, tail = _split_head_tail(str(items[idx] or ""))
+            head, tail = _extract_head_tail_any(items[idx])
             heading = (head or str(items[idx] or "")).strip() or f"Idea {idx + 1}"
-            heading = _shorten(heading, 24)
+            heading = heading.strip()
 
             body = (tail or "").strip()
             if not body:
@@ -9497,8 +10055,8 @@ def build_pptx_from_slides(slides: List[Dict[str, Any]], out_path: str, *, theme
         arrow_cols = [left_card_outline, mid_card_outline, right_card_outline]
 
         raw_topic = re.sub(r"\s+", " ", str(title or "")).strip()
-        top_title = _shorten(raw_topic, 44) if raw_topic else "Brainstorming Infographic"
-        topic_label = _shorten(raw_topic or "this topic", 34)
+        top_title = raw_topic or "Brainstorming Infographic"
+        topic_label = raw_topic or "this topic"
 
         def _clean_fragment(txt: str) -> str:
             t = re.sub(r"\([^)]*\)", "", str(txt or ""))
@@ -9510,10 +10068,15 @@ def build_pptx_from_slides(slides: List[Dict[str, Any]], out_path: str, *, theme
         heads: List[str] = []
         bodies: List[str] = []
         for idx in range(4):
-            raw_item = str(items[idx] or "")
-            head, tail = _split_head_tail(raw_item)
-            heading = _clean_fragment(head or raw_item) or f"Main point {idx + 1}"
-            heading = _shorten(heading, 36)
+            raw_item = items[idx]
+            head, tail = _extract_head_tail_any(
+                raw_item,
+                head_keys=("label", "title", "heading", "header", "name", "step"),
+                tail_keys=("description", "body", "desc", "details", "detail", "text"),
+            )
+            fallback_item = _render_item_text(raw_item)
+            heading = _clean_fragment(head or fallback_item) or f"Main point {idx + 1}"
+            heading = heading.strip()
 
             body = _clean_fragment(tail)
             if len(body.split()) < 6:
@@ -9676,12 +10239,12 @@ def build_pptx_from_slides(slides: List[Dict[str, Any]], out_path: str, *, theme
         col_e = (95, 93, 170)
 
         raw_topic = re.sub(r"\s+", " ", str(title or "")).strip()
-        top_title = _shorten(raw_topic, 44) if raw_topic else "Brainstorming Infographic"
-        topic_label = _shorten(raw_topic or "this topic", 34)
+        top_title = raw_topic or "Brainstorming Infographic"
+        topic_label = raw_topic or "this topic"
 
-        center_head, center_tail = _split_head_tail(str(items[0] or ""))
+        center_head, center_tail = _extract_head_tail_any(items[0])
         center_heading = (center_head or str(items[0] or "")).strip() or "Write a main point here"
-        center_heading = _shorten(center_heading, 34)
+        center_heading = center_heading.strip()
         center_body = (center_tail or "").strip()
         if not center_body:
             center_body = f"Summarize the core idea for {topic_label.lower()} with a clear focus and practical intent."
@@ -9720,7 +10283,7 @@ def build_pptx_from_slides(slides: List[Dict[str, Any]], out_path: str, *, theme
         if len(outer_items) < 5:
             outer_items = (outer_items + [items[-1]] * (5 - len(outer_items)))[:5]
         for idx, raw_outer in enumerate(outer_items, start=1):
-            head, tail = _split_head_tail(str(raw_outer or ""))
+            head, tail = _extract_head_tail_any(raw_outer)
             heading = (head or str(raw_outer or "")).strip()
             if not heading:
                 heading = f"Point {idx}"
@@ -9940,7 +10503,7 @@ def build_pptx_from_slides(slides: List[Dict[str, Any]], out_path: str, *, theme
             node.line.color.rgb = RGBColor(*col)
             node.line.width = Pt(node_line_pt)
 
-            head, _ = _split_head_tail(str(raw or ""))
+            head, tail = _extract_head_tail_any(raw)
             lab = (head or str(raw or "")).strip()
             tf = node.text_frame
             tf.clear()
@@ -10050,7 +10613,7 @@ def build_pptx_from_slides(slides: List[Dict[str, Any]], out_path: str, *, theme
             box.fill.solid(); box.fill.fore_color.rgb = RGBColor(*(pal.get("bg", (255, 255, 255))))
             box.line.color.rgb = RGBColor(*col)
             box.line.width = Pt(1.5)
-            _add_textbox(s, left_x + 0.18, y + 0.12, box_w - 0.36, box_h - 0.20, _shorten(lab, 54), font_size_pt=13, bold=True, color=pal.get("text", (15, 23, 42)), align="center", word_wrap=True, auto_fit=True)
+            _add_textbox(s, left_x + 0.18, y + 0.12, box_w - 0.36, box_h - 0.20, lab, font_size_pt=13, bold=True, color=pal.get("text", (15, 23, 42)), align="center", word_wrap=True, auto_fit=True)
 
             sy = y + box_h / 2.0
             c1 = s.shapes.add_connector(MSO_CONNECTOR_TYPE.STRAIGHT, Inches(cx - core_d / 2.0), Inches(cy), Inches(elbow_x_left), Inches(sy))
@@ -10067,7 +10630,7 @@ def build_pptx_from_slides(slides: List[Dict[str, Any]], out_path: str, *, theme
             box.fill.solid(); box.fill.fore_color.rgb = RGBColor(*(pal.get("bg", (255, 255, 255))))
             box.line.color.rgb = RGBColor(*col)
             box.line.width = Pt(1.5)
-            _add_textbox(s, right_x + 0.18, y + 0.12, box_w - 0.36, box_h - 0.20, _shorten(lab, 54), font_size_pt=13, bold=True, color=pal.get("text", (15, 23, 42)), align="center", word_wrap=True, auto_fit=True)
+            _add_textbox(s, right_x + 0.18, y + 0.12, box_w - 0.36, box_h - 0.20, lab, font_size_pt=13, bold=True, color=pal.get("text", (15, 23, 42)), align="center", word_wrap=True, auto_fit=True)
 
             sy = y + box_h / 2.0
             c1 = s.shapes.add_connector(MSO_CONNECTOR_TYPE.STRAIGHT, Inches(cx + core_d / 2.0), Inches(cy), Inches(elbow_x_right), Inches(sy))
@@ -10155,7 +10718,7 @@ def build_pptx_from_slides(slides: List[Dict[str, Any]], out_path: str, *, theme
             ny = max(band_y + edge_pad, min(band_y + band_h - node_h - edge_pad, ny))
             node_rects.append((nx, ny, node_w, node_h))
 
-            head, tail = _split_head_tail(str(raw or ""))
+            head, tail = _extract_head_tail_any(raw)
             head_txt = (head or str(raw or "")).strip()
             body_txt = (tail or "").strip()
             # Keep a premium, airy look: prioritise the headline, de-emphasise long tails.
@@ -10561,8 +11124,6 @@ def build_pptx_from_slides(slides: List[Dict[str, Any]], out_path: str, *, theme
         roles = _extract_swimlane_roles(items)
         long_desc = (max_len >= 80) or (avg_len >= 55) or any(len(str(x)) >= 110 for x in (items or []))
 
-        if governance and 4 <= n <= 6:
-            return "GATE"
         if cyclical and 4 <= n <= 6:
             return "CYCLE"
         if len(roles) >= 2 and n <= 6:
@@ -10693,7 +11254,7 @@ def build_pptx_from_slides(slides: List[Dict[str, Any]], out_path: str, *, theme
             except Exception:
                 pass
 
-            head, tail = _split_head_tail(str(raw))
+            head, tail = _extract_head_tail_any(raw)
             head_txt = (head or str(raw)).strip()
             tail_txt = (tail or "").strip()
 
@@ -10998,26 +11559,42 @@ def build_pptx_from_slides(slides: List[Dict[str, Any]], out_path: str, *, theme
     def _render_process_milestone_gate(title_txt: str, items: List[str]) -> None:
         s = prs.slides.add_slide(blank); apply_bg(s)
         dark_bg = _is_dark_rgb(pal.get("bg", (255, 255, 255)))
-        _add_textbox(s, 1.0, 0.9, 11.3, 1.0, title_txt or "Milestone Gates", font_size_pt=32, bold=True, color=(255, 255, 255) if dark_bg else TITLE_COL, word_wrap=True, auto_fit=True)
+        title_color = (255, 255, 255) if dark_bg else TITLE_COL
+        _add_textbox(s, 1.0, 0.82, 11.3, 0.95, title_txt or "Cryptocurrency Adoption Risk Assessment", font_size_pt=36, bold=True, color=title_color, word_wrap=True, auto_fit=True)
 
         n = min(6, max(4, len(items)))
-        arr = items[:n]
+        arr = [str(x).strip() for x in (items or []) if str(x).strip()][:n]
+        priority_terms = (
+            ("highest", "priority", "adoption"),
+            ("immediate", "next", "action"),
+            ("residual", "monitor", "remaining"),
+            ("owner", "escalation", "response", "timing"),
+        )
+        def _stage_rank(value: str) -> int:
+            text = value.lower()
+            for rank, terms in enumerate(priority_terms):
+                if any(term in text for term in terms):
+                    return rank
+            return len(priority_terms)
+        arr = sorted(enumerate(arr), key=lambda pair: (_stage_rank(pair[1]), pair[0]))
+        arr = [value for _, value in arr]
+
         cont_x = 0.7
         cont_w = SLIDE_W_IN - 1.4
-        cont_y = 2.15
-        cont_h = 4.85
+        cont_y = 2.05
+        cont_h = 3.65
         cont = s.shapes.add_shape(MsoShape.ROUNDED_RECTANGLE, Inches(cont_x), Inches(cont_y), Inches(cont_w), Inches(cont_h))
         cont.fill.solid(); cont.fill.fore_color.rgb = RGBColor(*(pal.get("secondary", (240, 245, 255))))
         cont.line.color.rgb = RGBColor(229, 231, 235)
         try:
-            cont.shadow.inherit = False; cont.shadow.visible = True; cont.shadow.blur = 14; cont.shadow.distance = 3
+            cont.shadow.inherit = False; cont.shadow.visible = True; cont.shadow.blur = 12; cont.shadow.distance = 3
         except Exception:
             pass
 
         pad_x = 0.55
         mid_y = cont_y + cont_h / 2
-        step_w = 1.55
-        gate_w = 0.55
+        step_w = 2.10
+        gate_w = 0.44
         avail = cont_w - 2 * pad_x
         total = n * step_w + (n - 1) * gate_w
         scale = min(1.0, avail / total) if total > 0 else 1.0
@@ -11029,41 +11606,51 @@ def build_pptx_from_slides(slides: List[Dict[str, Any]], out_path: str, *, theme
         x = cont_x + pad_x + max(0.0, (avail - total) / 2)
         for idx, raw in enumerate(arr):
             col = STEP_COLS[idx % len(STEP_COLS)]
-            box = s.shapes.add_shape(MsoShape.ROUNDED_RECTANGLE, Inches(x), Inches(mid_y - 0.55), Inches(step_w), Inches(1.10))
+            box_h = 1.38
+            box = s.shapes.add_shape(MsoShape.ROUNDED_RECTANGLE, Inches(x), Inches(mid_y - box_h / 2), Inches(step_w), Inches(box_h))
             box.fill.solid(); box.fill.fore_color.rgb = RGBColor(*pal.get("bg", (255, 255, 255)))
             box.line.color.rgb = RGBColor(*col)
-            box.line.width = Pt(1.25)
+            box.line.width = Pt(1.4)
+            try:
+                box.shadow.inherit = False; box.shadow.visible = True; box.shadow.blur = 5; box.shadow.distance = 2
+            except Exception:
+                pass
 
             head, tail = _split_head_tail(raw)
             head_txt = (head or raw).strip()
             tail_txt = (tail or "").strip()
-            tf = s.shapes.add_textbox(Inches(x + 0.12), Inches(mid_y - 0.48), Inches(step_w - 0.24), Inches(0.96)).text_frame
+            tf = s.shapes.add_textbox(Inches(x + 0.14), Inches(mid_y - 0.58), Inches(step_w - 0.28), Inches(1.16)).text_frame
             tf.word_wrap = True; tf.auto_size = MSO_AUTO_SIZE.TEXT_TO_FIT_SHAPE
+            try:
+                tf.margin_top = Inches(0.04); tf.margin_bottom = Inches(0.04)
+            except Exception:
+                pass
             p = tf.paragraphs[0]; p.clear(); p.alignment = PP_ALIGN.CENTER
-            r1 = p.add_run(); r1.text = f"{idx + 1}. {head_txt}" if len(head_txt) <= 22 else head_txt
-            r1.font.size = Pt(11); r1.font.bold = True; r1.font.color.rgb = RGBColor(*pal.get("text", (24, 24, 27)))
-            if tail_txt and len(tail_txt) <= 44:
+            r1 = p.add_run(); r1.text = f"{idx + 1}. {head_txt}" if len(head_txt) <= 30 else head_txt
+            r1.font.size = Pt(13); r1.font.bold = True; r1.font.color.rgb = RGBColor(*pal.get("text", (24, 24, 27)))
+            if tail_txt and len(tail_txt) <= 64:
                 p2 = tf.add_paragraph(); p2.alignment = PP_ALIGN.CENTER
-                r2 = p2.add_run(); r2.text = tail_txt; r2.font.size = Pt(9); r2.font.color.rgb = RGBColor(*pal.get("muted", pal.get("text", (71, 85, 105))))
+                p2.space_before = Pt(3)
+                r2 = p2.add_run(); r2.text = tail_txt; r2.font.size = Pt(10.5); r2.font.color.rgb = RGBColor(*_shade(pal.get("muted", pal.get("text", (71, 85, 105))), -18))
 
             x_next = x + step_w
             if idx < n - 1:
-                conn = s.shapes.add_connector(MSO_CONNECTOR_TYPE.STRAIGHT, Inches(x_next - 0.05), Inches(mid_y), Inches(x_next + gate_w + 0.05), Inches(mid_y))
+                conn = s.shapes.add_connector(MSO_CONNECTOR_TYPE.STRAIGHT, Inches(x_next - 0.04), Inches(mid_y), Inches(x_next + gate_w + 0.04), Inches(mid_y))
                 conn.line.color.rgb = RGBColor(209, 213, 219)
-                conn.line.width = Pt(2)
+                conn.line.width = Pt(1.5)
 
-                gate = s.shapes.add_shape(MsoShape.DIAMOND, Inches(x_next), Inches(mid_y - 0.28), Inches(gate_w), Inches(0.56))
+                diamond_d = gate_w * 0.80
+                gate = s.shapes.add_shape(MsoShape.DIAMOND, Inches(x_next + (gate_w - diamond_d) / 2), Inches(mid_y - diamond_d / 2), Inches(diamond_d), Inches(diamond_d))
                 gate.fill.solid(); gate.fill.fore_color.rgb = RGBColor(*_shade(col, 18))
                 gate.line.color.rgb = RGBColor(*col)
                 gate.line.width = Pt(1)
                 tfc = gate.text_frame; tfc.clear(); tfc.word_wrap = True; tfc.auto_size = MSO_AUTO_SIZE.TEXT_TO_FIT_SHAPE
                 pc = tfc.paragraphs[0]; pc.alignment = PP_ALIGN.CENTER
-                rc = pc.add_run(); rc.text = "✓"; rc.font.size = Pt(14); rc.font.bold = True; rc.font.color.rgb = RGBColor(*_contrast_text(_shade(col, 18)))
+                rc = pc.add_run(); rc.text = "✓"; rc.font.size = Pt(12); rc.font.bold = True; rc.font.color.rgb = RGBColor(255, 255, 255)
 
                 x = x_next + gate_w
             else:
                 x = x_next
-
     def _render_process_workflow(title_txt: str, items: List[str], *, forced: str | None = None) -> None:
         blob = _process_blob(title_txt, items)
         n = len(items)
@@ -11093,8 +11680,6 @@ def build_pptx_from_slides(slides: List[Dict[str, Any]], out_path: str, *, theme
         long_desc = (max_len >= 80) or (avg_len >= 55) or any(len(str(x)) >= 110 for x in (items or []))
 
         eligible: List[str] = ["BANDS"]
-        if governance and 4 <= n <= 6:
-            eligible.append("GATE")
         if cyclical and 4 <= n <= 6:
             eligible.append("CYCLE")
         if len(roles) >= 2 and n <= 6:
@@ -11113,9 +11698,6 @@ def build_pptx_from_slides(slides: List[Dict[str, Any]], out_path: str, *, theme
         _debug_variant(family="process_workflow", chosen=chosen, eligible=eligible, forced=forced_norm)
 
         v = chosen
-        if v == "GATE":
-            _render_process_milestone_gate(title_txt, items)
-            return
         if v == "CYCLE":
             _render_process_cycle(title_txt, items)
             return
@@ -11148,7 +11730,6 @@ def build_pptx_from_slides(slides: List[Dict[str, Any]], out_path: str, *, theme
             "CARDS": "CARDS",
             "VERTICAL": "VERTICAL",
             "CYCLE": "CYCLE",
-            "GATE": "GATE",
             "SWIMLANE": "SWIMLANE",
         }
         forced = variant_map.get(variant_raw)
@@ -11436,11 +12017,13 @@ def build_pptx_from_slides(slides: List[Dict[str, Any]], out_path: str, *, theme
             if len(w) > 3 and w.lower() not in {"with", "from", "that", "this", "into", "across", "about", "insights", "snapshot"}
         ]
 
+        topic_phrase = " ".join(topic_tokens[:3]).strip() or "this topic"
+
         def _derive_heading_body(raw: str, idx: int) -> Tuple[str, str]:
             txt = re.sub(r"\s+", " ", str(raw or "")).strip()
             if not txt:
                 base = " ".join(topic_tokens[:2]).strip() or "Insight"
-                return _shorten(f"{base} {idx + 1}", 28), ""
+                return f"{base} {idx + 1}", ""
 
             # Prefer explicit heading separators to preserve authored labels.
             m = re.match(r"^\s*([^:;\u2013\u2014]{2,56})\s*[:;\u2013\u2014]\s*(.+)$", txt)
@@ -11450,7 +12033,7 @@ def build_pptx_from_slides(slides: List[Dict[str, Any]], out_path: str, *, theme
             else:
                 head, tail = _split_head_tail(txt)
                 head = re.sub(r"\s+", " ", str(head or "")).strip(" .,:;|-")
-                body = re.sub(r"\s+", " ", str(tail or txt)).strip()
+                body = re.sub(r"\s+", " ", str(tail or "")).strip()
 
             generic_heads = {
                 "", "context", "insight", "key insight", "evidence", "finding", "analysis", "result",
@@ -11464,7 +12047,23 @@ def build_pptx_from_slides(slides: List[Dict[str, Any]], out_path: str, *, theme
             if head and head.lower() == head:
                 head = head.title()
 
-            return _shorten(head, 28), _shorten(body, 220)
+            # If no explainer was provided, do not repeat the label; synthesize a short, useful line.
+            if not body or body.strip().lower() == head.strip().lower():
+                hl = head.lower()
+                if "tracking" in hl or "telemetry" in hl or "signals" in hl:
+                    body = "Captures signals to inform decisions and improve targeting."
+                elif "content" in hl or "delivery" in hl or "personalized" in hl:
+                    body = "Delivers tailored experiences across channels with consistent messaging."
+                elif "predict" in hl or "analytics" in hl or "forecast" in hl:
+                    body = "Anticipates intent and trends to optimize timing and relevance."
+                elif "recommend" in hl or "suggest" in hl:
+                    body = "Surfaces the next-best action to increase engagement and conversion."
+                elif "real-time" in hl or "realtime" in hl:
+                    body = "Updates responses instantly based on live behavior and context."
+                else:
+                    body = f"Explains what it enables and why it matters for {topic_phrase.lower()}."
+
+            return head.strip(), body.strip()
 
         cards: List[Tuple[str, str]] = []
         for idx, raw in enumerate([str(x) for x in (bullets or []) if str(x).strip()]):
@@ -11584,7 +12183,7 @@ def build_pptx_from_slides(slides: List[Dict[str, Any]], out_path: str, *, theme
             nb.clear(); pnum = nb.paragraphs[0]; pnum.alignment = PP_ALIGN.LEFT
             rnum = pnum.add_run(); rnum.text = f"{i}."; rnum.font.size = Pt(44); rnum.font.bold = True; rnum.font.color.rgb = RGBColor(*num_rgb)
 
-            head, tail = _split_head_tail(str(raw))
+            head, tail = _extract_head_tail_any(raw)
             tb = slide.shapes.add_textbox(Inches(2.3), Inches(start_y), Inches(9.7), Inches(row_h - 0.20)).text_frame
             tb.word_wrap = True
             p1 = tb.paragraphs[0]; p1.clear()
@@ -11645,7 +12244,7 @@ def build_pptx_from_slides(slides: List[Dict[str, Any]], out_path: str, *, theme
             itf = ico.text_frame; itf.clear(); ip = itf.paragraphs[0]; ip.alignment = PP_ALIGN.CENTER
             ir = ip.add_run(); ir.text = str(row_idx); ir.font.size = Pt(20); ir.font.bold = True; ir.font.color.rgb = RGBColor(*glyph_rgb)
 
-            head, tail = _split_head_tail(str(raw))
+            head, tail = _extract_head_tail_any(raw)
             tb = slide.shapes.add_textbox(Inches(pill_x + 0.65), Inches(y + 0.14), Inches(pill_w - 0.90), Inches(h - 0.28)).text_frame
             tb.word_wrap = True
             tb.auto_size = MSO_AUTO_SIZE.TEXT_TO_FIT_SHAPE
@@ -11711,7 +12310,7 @@ def build_pptx_from_slides(slides: List[Dict[str, Any]], out_path: str, *, theme
             icon.line.color.rgb = RGBColor(*_shade(col_rgb, -30))
             icon.line.width = Pt(1.5)
 
-            head, tail = _split_head_tail(str(raw))
+            head, tail = _extract_head_tail_any(raw)
             tb = slide.shapes.add_textbox(Inches(tx), Inches(y + 0.12), Inches(tw), Inches(h - 0.24)).text_frame
             tb.word_wrap = True
             tb.auto_size = MSO_AUTO_SIZE.TEXT_TO_FIT_SHAPE
@@ -11746,7 +12345,7 @@ def build_pptx_from_slides(slides: List[Dict[str, Any]], out_path: str, *, theme
             itf = ico.text_frame; itf.clear(); ip = itf.paragraphs[0]; ip.alignment = PP_ALIGN.CENTER
             ir = ip.add_run(); ir.text = "🔑"; ir.font.size = Pt(12)
 
-            head, tail = _split_head_tail(str(raw))
+            head, tail = _extract_head_tail_any(raw)
             tb = slide.shapes.add_textbox(Inches(1.60), Inches(y), Inches(10.3), Inches(h)).text_frame
             tb.word_wrap = True
             tb.auto_size = MSO_AUTO_SIZE.TEXT_TO_FIT_SHAPE
@@ -11796,7 +12395,7 @@ def build_pptx_from_slides(slides: List[Dict[str, Any]], out_path: str, *, theme
             pt = tft.paragraphs[0]; pt.alignment = PP_ALIGN.CENTER
             rt = pt.add_run(); rt.text = f"{i:02d}"; rt.font.size = Pt(18); rt.font.bold = True; rt.font.color.rgb = RGBColor(*_contrast_text(col_rgb))
 
-            head, tail = _split_head_tail(str(raw))
+            head, tail = _extract_head_tail_any(raw)
             tb = slide.shapes.add_textbox(Inches(x + 1.55), Inches(y + 0.40), Inches(card_w - 1.85), Inches(card_h - 0.80)).text_frame
             tb.word_wrap = True
             tb.auto_size = MSO_AUTO_SIZE.TEXT_TO_FIT_SHAPE
@@ -11823,7 +12422,7 @@ def build_pptx_from_slides(slides: List[Dict[str, Any]], out_path: str, *, theme
 
         for i, raw in enumerate(rows, start=1):
             col_rgb = step_cols[(i - 1) % len(step_cols)]
-            head, tail = _split_head_tail(str(raw))
+            head, tail = _extract_head_tail_any(raw)
             label = (head or f"Focus Area {i}").strip() or f"Focus Area {i}"
             desc = (tail or (head or str(raw))).strip() or str(raw)
 
@@ -12869,7 +13468,7 @@ def build_pptx_from_slides(slides: List[Dict[str, Any]], out_path: str, *, theme
                 if isinstance(v, dict):
                     v = v.get("bullets") or v.get("points") or v.get("items")
                 if isinstance(v, list):
-                    bullets += [str(x).strip() for x in v if str(x).strip()]
+                    bullets += [_render_item_text(x) for x in v if _render_item_text(x)]
             bullets = bullets[:8]
             out = dict(sl)
             out["type"] = "infographic"
@@ -12928,11 +13527,53 @@ def build_pptx_from_slides(slides: List[Dict[str, Any]], out_path: str, *, theme
         pass
 
     def _card_item_to_text(x: Any) -> str:
+        def _is_bad_fragment(txt: str) -> bool:
+            t = str(txt or "").strip().lower()
+            if not t:
+                return False
+            if t.startswith("{") or t.startswith("["):
+                return True
+            for k in ("title", "heading", "header", "description", "body", "desc", "details"):
+                if f"'{k}'" in t or f'"{k}"' in t:
+                    return True
+            return False
+
+        def _extract_from_blob(blob: str) -> Tuple[str, str]:
+            s = str(blob or "").strip()
+            if not s:
+                return "", ""
+            s = (
+                s.replace("“", '"')
+                .replace("”", '"')
+                .replace("’", "'")
+                .replace("‘", "'")
+            )
+
+            m_h = re.search(r"(?:'header'|\"header\"|'heading'|\"heading\"|'title'|\"title\")\s*:\s*(?:'([^']+)'|\"([^\"]+)\")", s)
+            if not m_h:
+                m_h = re.search(r"(?:'header'|\"header\"|'heading'|\"heading\"|'title'|\"title\")[\s,]+(?:'([^']+)'|\"([^\"]+)\")", s)
+
+            m_b = re.search(r"(?:'body'|\"body\"|'description'|\"description\"|'desc'|\"desc\"|'details'|\"details\")\s*:\s*(?:'([^']+)'|\"([^\"]+)\")", s)
+            if not m_b:
+                m_b = re.search(r"(?:'body'|\"body\"|'description'|\"description\"|'desc'|\"desc\"|'details'|\"details\")[\s,]+(?:'([^']+)'|\"([^\"]+)\")", s)
+
+            h = str((m_h.group(1) or m_h.group(2)) if m_h else "").strip()
+            b = str((m_b.group(1) or m_b.group(2)) if m_b else "").strip()
+            return h, b
+
         if isinstance(x, dict):
-            h = x.get("heading") or x.get("title") or x.get("label") or x.get("name") or x.get("step")
+            h = x.get("heading") or x.get("header") or x.get("title") or x.get("label") or x.get("name") or x.get("step")
             d = x.get("description") or x.get("desc") or x.get("details") or x.get("detail") or x.get("body") or x.get("text")
             hs = str(h or "").strip()
             ds = str(d or "").strip()
+
+            if (not hs) or _is_bad_fragment(hs) or _is_bad_fragment(ds):
+                h2, d2 = _extract_from_blob(str(x))
+                if h2:
+                    hs = h2
+                if d2 and ((not ds) or _is_bad_fragment(ds)):
+                    ds = d2
+
             if hs and ds:
                 return f"{hs} — {ds}"
             if hs:
@@ -12942,7 +13583,7 @@ def build_pptx_from_slides(slides: List[Dict[str, Any]], out_path: str, *, theme
             return ""
         if isinstance(x, str):
             s = x.strip()
-            if s.startswith("{") and s.endswith("}") and ("title" in s or "heading" in s or "description" in s):
+            if s.startswith("{") and ("title" in s or "heading" in s or "header" in s or "description" in s or "body" in s):
                 parsed: Any = None
                 try:
                     parsed = json.loads(s)
@@ -12954,6 +13595,13 @@ def build_pptx_from_slides(slides: List[Dict[str, Any]], out_path: str, *, theme
                         parsed = None
                 if isinstance(parsed, dict):
                     return _card_item_to_text(parsed)
+                hs, ds = _extract_from_blob(s)
+                if hs and ds:
+                    return f"{hs} — {ds}"
+                if hs:
+                    return hs
+                if ds:
+                    return ds
             return s
         return str(x or "").strip()
 
@@ -13079,6 +13727,10 @@ def build_pptx_from_slides(slides: List[Dict[str, Any]], out_path: str, *, theme
             if SLIDE_DEBUG:
                 print(f"slide_debug:renderer idx={idx} type={t} renderer=render_one_idea")
             render_one_idea(sl)
+        elif t == "image":
+            if SLIDE_DEBUG:
+                print(f"slide_debug:renderer idx={idx} type={t} renderer=render_image")
+            render_image(sl)
         elif t in {"double_column", "deep_dive"}:
             if SLIDE_DEBUG:
                 print(f"slide_debug:renderer idx={idx} type={t} renderer=render_double")
@@ -13321,7 +13973,7 @@ def build_pptx_from_slides(slides: List[Dict[str, Any]], out_path: str, *, theme
                     pass
 
                 # Text: white on blue rows, dark on light rows; no auto-darkening on blue
-                head, tail = _split_head_tail(str(raw))
+                head, tail = _extract_head_tail_any(raw)
                 tb = slide.shapes.add_textbox(Inches(pill_x + 0.65), Inches(y + 0.14), Inches(pill_w - 0.90), Inches(h - 0.28)).text_frame
                 tb.word_wrap = True
                 tb.auto_size = MSO_AUTO_SIZE.TEXT_TO_FIT_SHAPE
@@ -13421,7 +14073,7 @@ def build_pptx_from_slides(slides: List[Dict[str, Any]], out_path: str, *, theme
                 pass
 
             # Text: bold head + lighter tail for visibility
-            head, tail = _split_head_tail(str(raw))
+            head, tail = _extract_head_tail_any(raw)
             tb = slide.shapes.add_textbox(Inches(pill_x + 0.65), Inches(y + 0.14), Inches(pill_w - 0.90), Inches(h - 0.28)).text_frame
             tb.word_wrap = True
             tb.auto_size = MSO_AUTO_SIZE.TEXT_TO_FIT_SHAPE
@@ -13513,7 +14165,7 @@ def build_pptx_from_slides(slides: List[Dict[str, Any]], out_path: str, *, theme
             rnum = pnum.add_run(); rnum.text = f"{i}."; rnum.font.size = Pt(44); rnum.font.bold = True; rnum.font.color.rgb = RGBColor(*num_col)
 
             # Head (bold) + tail (lighter) stacked to the right
-            head, tail = _split_head_tail(str(raw))
+            head, tail = _extract_head_tail_any(raw)
             # Keep right edge consistent at ~12.0in: x=2.3, w=9.7
             tb = slide.shapes.add_textbox(Inches(2.3), Inches(start_y), Inches(9.7), Inches(row_h - 0.20)).text_frame
             tb.word_wrap = True
@@ -13582,7 +14234,7 @@ def build_pptx_from_slides(slides: List[Dict[str, Any]], out_path: str, *, theme
             tri.fill.solid(); tri.fill.fore_color.rgb = RGBColor(*bg_rgb)
             tri.line.fill.background()
             # Text
-            head, tail = _split_head_tail(str(raw))
+            head, tail = _extract_head_tail_any(raw)
             tb = slide.shapes.add_textbox(Inches(x + 0.55), Inches(y + 0.20), Inches(card_w - 1.10), Inches(card_h - 0.40)).text_frame
             tb.word_wrap = True; tb.auto_size = MSO_AUTO_SIZE.TEXT_TO_FIT_SHAPE
             p = tb.paragraphs[0]; p.clear()
@@ -13632,7 +14284,7 @@ def build_pptx_from_slides(slides: List[Dict[str, Any]], out_path: str, *, theme
             chev.fill.solid(); chev.fill.fore_color.rgb = RGBColor(*bg_rgb)
             chev.line.fill.background()
             # Head text on chevron
-            head, tail = _split_head_tail(str(raw))
+            head, tail = _extract_head_tail_any(raw)
             tb1 = slide.shapes.add_textbox(Inches(band_x + 0.40), Inches(y + 0.14), Inches(CHEV_W - 0.80), Inches(band_h - 0.28)).text_frame
             tb1.word_wrap = True; tb1.auto_size = MSO_AUTO_SIZE.TEXT_TO_FIT_SHAPE
             p1 = tb1.paragraphs[0]; p1.clear(); r1 = p1.add_run(); r1.text = head or str(raw); r1.font.size = Pt(20); r1.font.bold = True; r1.font.color.rgb = RGBColor(*txt_pref)
@@ -13643,8 +14295,8 @@ def build_pptx_from_slides(slides: List[Dict[str, Any]], out_path: str, *, theme
                 p2 = tb2.paragraphs[0]; p2.clear(); r2 = p2.add_run(); r2.text = tail; r2.font.size = Pt(16); r2.font.color.rgb = RGBColor(*pal.get("muted", pal.get("text", (71, 85, 105))))
             y += band_h + gap
 
-    def _render_roadmap(sl) -> None:
-        """Render phase-based roadmap with title, date range, and description per phase."""
+    def _render_roadmap_legacy_disabled(sl) -> None:
+        """Legacy roadmap renderer retained only for source compatibility; never dispatched."""
         content = _content(sl)
         title = sl.get("title") or content.get("title", "Roadmap")
         phases = content.get("phases") or content.get("timeline") or []
@@ -13966,8 +14618,8 @@ def build_pptx_from_slides(slides: List[Dict[str, Any]], out_path: str, *, theme
 
             left_heading = str((before or {}).get("heading") or "Before")[:50]
             right_heading = str((after or {}).get("heading") or "After")[:50]
-            left_pts = [str(x).strip() for x in ((before or {}).get("points") or []) if str(x).strip()][:4]
-            right_pts = [str(x).strip() for x in ((after or {}).get("points") or []) if str(x).strip()][:4]
+            left_pts = [_render_item_text(x) for x in ((before or {}).get("points") or []) if _render_item_text(x)][:4]
+            right_pts = [_render_item_text(x) for x in ((after or {}).get("points") or []) if _render_item_text(x)][:4]
 
             bg_rgb = pal.get("bg", (255, 255, 255))
             text_rgb = pal.get("text", (24, 24, 27))
