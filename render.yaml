@@ -21,6 +21,8 @@ services:
         value: editorial
       - key: EDITORIAL_ENABLED
         value: "1"
+      - key: GUIDED_ENGINE_ENABLED
+        value: "1"
 
   # Production Environment
   - type: web
