@@ -160,6 +160,13 @@ def create_app():
             "ADS_HOME_BELOW_FEATURES": os.environ.get("ADS_HOME_BELOW_FEATURES", ""),
             "ADS_HOME_SIDEBAR_LEFT": os.environ.get("ADS_HOME_SIDEBAR_LEFT", ""),
             "ADS_HOME_SIDEBAR_RIGHT": os.environ.get("ADS_HOME_SIDEBAR_RIGHT", ""),
+            # Reused responsive ad units for content pages and guided flow steps
+            "ADS_CONTENT_MID_SLOT": os.environ.get("ADS_CONTENT_MID_SLOT", "2523725868"),
+            "ADS_CONTENT_END_SLOT": os.environ.get("ADS_CONTENT_END_SLOT", "1754118419"),
+            "ADS_FLOW_TOP_SLOT": os.environ.get("ADS_FLOW_TOP_SLOT", "2523725868"),
+            "ADS_FLOW_BOTTOM_SLOT": os.environ.get("ADS_FLOW_BOTTOM_SLOT", "7907957016"),
+            "ADS_FLOW_SIDEBAR_LEFT_SLOT": os.environ.get("ADS_FLOW_SIDEBAR_LEFT_SLOT", "6319439915"),
+            "ADS_FLOW_SIDEBAR_RIGHT_SLOT": os.environ.get("ADS_FLOW_SIDEBAR_RIGHT_SLOT", "5229719529"),
             # Webpushr config
             "WEBPUSHR_APP_KEY": os.environ.get("WEBPUSHR_APP_KEY", ""),
             "PUSH_ENABLED": os.environ.get("PUSH_ENABLED", "0") == "1",
@@ -299,6 +306,88 @@ def create_app():
             insert_at = idx + len("</h1>")
             block = "\n" + "\n".join(parts) + "\n"
             resp.set_data(html[:insert_at] + block + html[insert_at:])
+        except Exception:
+            pass
+        return resp
+
+    @app.after_request
+    def _inject_content_page_ads(resp):
+        try:
+            if request.method != "GET" or resp.status_code != 200:
+                return resp
+            if "text/html" not in (resp.content_type or ""):
+                return resp
+            if resp.is_streamed or request.path == "/" or request.path.startswith("/admin"):
+                return resp
+            if os.environ.get("ADSENSE_ENABLED", "0") != "1":
+                return resp
+            from .content_pages import get_content_page
+            if not get_content_page(request.path):
+                return resp
+            html = resp.get_data(as_text=True)
+            if "pptjet-incontent-ad" in html:
+                return resp
+            # Leave pages that already carry several ad units alone
+            if html.count('class="adsbygoogle"') >= 3:
+                return resp
+            client = os.environ.get("ADSENSE_CLIENT", "ca-pub-6405372608012962")
+
+            def _ad_block(slot, label):
+                return (
+                    f'\n<div class="pptjet-incontent-ad my-10 rounded-xl border border-gray-200 bg-gray-50 p-3 text-center" '
+                    f'aria-label="Advertisement">'
+                    f'<span class="mb-1 block text-[10px] font-semibold uppercase tracking-widest text-gray-400">Advertisement</span>'
+                    f'<ins class="adsbygoogle" style="display:block; min-height:120px;" '
+                    f'data-ad-client="{client}" data-ad-slot="{slot}" data-ad-format="auto" '
+                    f'data-full-width-responsive="true"></ins></div>'
+                    f'<script>(adsbygoogle = window.adsbygoogle || []).push({{}});</script>\n'
+                )
+
+            # Content region: after the H1 until the article/main wrapper closes
+            region_start = html.find("</h1>")
+            if region_start == -1:
+                return resp
+            region_start += len("</h1>")
+            region_end = -1
+            for closer in ("</article>", "</main>"):
+                j = html.find(closer, region_start)
+                if j != -1 and (region_end == -1 or j < region_end):
+                    region_end = j
+            if region_end == -1:
+                region_end = html.find("</body>", region_start)
+            if region_end == -1:
+                return resp
+            # Candidate cut points: after each </section> or before each <h2
+            cuts = []
+            pos = region_start
+            while True:
+                i = html.find("</section>", pos, region_end)
+                if i == -1:
+                    break
+                cuts.append(i + len("</section>"))
+                pos = cuts[-1]
+            pos = region_start
+            while True:
+                i = html.find("<h2", pos, region_end)
+                if i == -1:
+                    break
+                cuts.append(i)
+                pos = i + 3
+            cuts = sorted(set(cuts))
+            if len(cuts) < 2:
+                return resp
+            inserts = []
+            mid_slot = os.environ.get("ADS_CONTENT_MID_SLOT", "2523725868")
+            if mid_slot:
+                inserts.append((cuts[1], _ad_block(mid_slot, "mid")))
+            if len(cuts) >= 4:
+                end_slot = os.environ.get("ADS_CONTENT_END_SLOT", "1754118419")
+                if end_slot and region_end > cuts[1] + 600:
+                    inserts.append((region_end, _ad_block(end_slot, "end")))
+            for idx, block in sorted(inserts, reverse=True):
+                html = html[:idx] + block + html[idx:]
+            if inserts:
+                resp.set_data(html)
         except Exception:
             pass
         return resp

@@ -44,7 +44,7 @@ def test_content_pages_render_with_answer_lastmod_and_jsonld(client):
         checks = {
             "status": resp.status_code == 200,
             "one_h1": h1_count == 1,
-            "last_updated": "Last updated" in html,
+            "last_updated": ("Last updated" in html) if path != "/" else ("Last updated" not in html),
             "answer": '<p class="content-answer">' in html,
             "key_facts": "Key facts" in html,
             "speaker_notes": "Every PPTJet deck includes speaker notes on every slide" in html,

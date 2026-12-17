@@ -4,7 +4,34 @@
 
 {% block content %}
 <div class="min-h-screen bg-[#11172d] px-4 py-8 text-slate-100 sm:py-12">
-  <div class="mx-auto max-w-4xl">
+  <div class="mx-auto grid max-w-[1280px] grid-cols-1 xl:grid-cols-[300px_minmax(0,1fr)_300px] gap-6">
+    {% if ADS_ENABLED and ADSENSE_ENABLED and ADS_FLOW_SIDEBAR_LEFT_SLOT %}
+    <aside class="hidden xl:block" aria-label="Advertisement">
+      <div class="rounded-xl border border-white/10 bg-[#0b1024] p-3 min-h-[600px] flex flex-col items-center justify-center">
+        <span class="mb-1 block text-[10px] font-semibold uppercase tracking-widest text-slate-500">Advertisement</span>
+        <ins class="adsbygoogle"
+             style="display:block; width:100%; min-height:600px;"
+             data-ad-client="{{ ADSENSE_CLIENT }}"
+             data-ad-slot="{{ ADS_FLOW_SIDEBAR_LEFT_SLOT }}"
+             data-ad-format="auto"
+             data-full-width-responsive="true"></ins>
+        <script>(adsbygoogle = window.adsbygoogle || []).push({});</script>
+      </div>
+    </aside>
+    {% endif %}
+    <div class="mx-auto w-full max-w-4xl">
+    {% if ADS_ENABLED and ADSENSE_ENABLED and ADS_FLOW_TOP_SLOT %}
+    <div class="mb-8 rounded-xl border border-white/10 bg-[#0b1024] p-3 text-center" aria-label="Advertisement">
+      <span class="mb-1 block text-[10px] font-semibold uppercase tracking-widest text-slate-500">Advertisement</span>
+      <ins class="adsbygoogle"
+           style="display:block; min-height:120px;"
+           data-ad-client="{{ ADSENSE_CLIENT }}"
+           data-ad-slot="{{ ADS_FLOW_TOP_SLOT }}"
+           data-ad-format="auto"
+           data-full-width-responsive="true"></ins>
+      <script>(adsbygoogle = window.adsbygoogle || []).push({});</script>
+    </div>
+    {% endif %}
     <div class="rounded-2xl border border-white/10 bg-[#0b1024] p-6 shadow-2xl sm:p-10">
       <div class="mb-8">
         <div class="text-[11px] font-semibold uppercase tracking-[0.24em] text-cyan-300">PPTJet Studio</div>
@@ -42,6 +69,33 @@
         </div>
       </form>
     </div>
+    {% if ADS_ENABLED and ADSENSE_ENABLED and ADS_FLOW_BOTTOM_SLOT %}
+    <div class="mt-8 rounded-xl border border-white/10 bg-[#0b1024] p-3 text-center" aria-label="Advertisement">
+      <span class="mb-1 block text-[10px] font-semibold uppercase tracking-widest text-slate-500">Advertisement</span>
+      <ins class="adsbygoogle"
+           style="display:block; min-height:120px;"
+           data-ad-client="{{ ADSENSE_CLIENT }}"
+           data-ad-slot="{{ ADS_FLOW_BOTTOM_SLOT }}"
+           data-ad-format="auto"
+           data-full-width-responsive="true"></ins>
+      <script>(adsbygoogle = window.adsbygoogle || []).push({});</script>
+    </div>
+    {% endif %}
+    </div>
+    {% if ADS_ENABLED and ADSENSE_ENABLED and ADS_FLOW_SIDEBAR_RIGHT_SLOT %}
+    <aside class="hidden xl:block" aria-label="Advertisement">
+      <div class="rounded-xl border border-white/10 bg-[#0b1024] p-3 min-h-[600px] flex flex-col items-center justify-center">
+        <span class="mb-1 block text-[10px] font-semibold uppercase tracking-widest text-slate-500">Advertisement</span>
+        <ins class="adsbygoogle"
+             style="display:block; width:100%; min-height:600px;"
+             data-ad-client="{{ ADSENSE_CLIENT }}"
+             data-ad-slot="{{ ADS_FLOW_SIDEBAR_RIGHT_SLOT }}"
+             data-ad-format="auto"
+             data-full-width-responsive="true"></ins>
+        <script>(adsbygoogle = window.adsbygoogle || []).push({});</script>
+      </div>
+    </aside>
+    {% endif %}
   </div>
 </div>
 

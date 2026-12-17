@@ -19,7 +19,22 @@
   .review-shell .text-slate-800{color:#1f2937 !important;}
 </style>
 <div class="review-shell min-h-[calc(100vh-64px)] px-4 py-10 pb-16 sm:px-8 lg:px-12">
-  <div class="mx-auto max-w-5xl">
+  <div class="mx-auto grid max-w-[1500px] grid-cols-1 xl:grid-cols-[300px_minmax(0,1fr)_300px] gap-6">
+    {% if ADS_ENABLED and ADSENSE_ENABLED and ADS_FLOW_SIDEBAR_LEFT_SLOT %}
+    <aside class="hidden xl:block" aria-label="Advertisement">
+      <div class="flex min-h-[600px] flex-col items-center justify-center rounded-xl border border-slate-200 bg-white p-3 shadow-sm">
+        <span class="mb-1 block text-[10px] font-semibold uppercase tracking-widest text-slate-400">Advertisement</span>
+        <ins class="adsbygoogle"
+             style="display:block; width:100%; min-height:600px;"
+             data-ad-client="{{ ADSENSE_CLIENT }}"
+             data-ad-slot="{{ ADS_FLOW_SIDEBAR_LEFT_SLOT }}"
+             data-ad-format="auto"
+             data-full-width-responsive="true"></ins>
+        <script>(adsbygoogle = window.adsbygoogle || []).push({});</script>
+      </div>
+    </aside>
+    {% endif %}
+    <div class="mx-auto w-full max-w-5xl">
     <header class="mb-8 flex flex-wrap items-end justify-between gap-5">
       <div>
         <div class="mb-3 text-[11px] font-bold uppercase tracking-[.2em] text-blue-600">PPTJet <span class="text-slate-300">/</span> Review workspace</div>
@@ -33,6 +48,19 @@
         <button id="buildBtn" class="rounded-lg bg-gradient-to-r from-[#092d68] to-[#68aef5] px-5 py-2.5 text-sm font-bold text-white shadow-lg shadow-blue-900/10 transition hover:-translate-y-0.5 disabled:opacity-50">✦ Generate</button>
       </div>
     </header>
+
+    {% if ADS_ENABLED and ADSENSE_ENABLED and ADS_FLOW_TOP_SLOT %}
+    <div class="mb-7 rounded-xl border border-slate-200 bg-white p-3 text-center shadow-sm" aria-label="Advertisement">
+      <span class="mb-1 block text-[10px] font-semibold uppercase tracking-widest text-slate-400">Advertisement</span>
+      <ins class="adsbygoogle"
+           style="display:block; min-height:120px;"
+           data-ad-client="{{ ADSENSE_CLIENT }}"
+           data-ad-slot="{{ ADS_FLOW_TOP_SLOT }}"
+           data-ad-format="auto"
+           data-full-width-responsive="true"></ins>
+      <script>(adsbygoogle = window.adsbygoogle || []).push({});</script>
+    </div>
+    {% endif %}
 
     <section class="review-card mb-7 rounded-2xl p-5 sm:p-6">
       <div class="flex flex-wrap items-center justify-between gap-4">
@@ -66,6 +94,34 @@
     <div id="slides" class="space-y-3"></div>
 
     <div class="mt-5 flex justify-end text-xs text-slate-400">Edits save automatically · AI rewrites only when requested</div>
+
+    {% if ADS_ENABLED and ADSENSE_ENABLED and ADS_FLOW_BOTTOM_SLOT %}
+    <div class="mt-8 rounded-xl border border-slate-200 bg-white p-3 text-center shadow-sm" aria-label="Advertisement">
+      <span class="mb-1 block text-[10px] font-semibold uppercase tracking-widest text-slate-400">Advertisement</span>
+      <ins class="adsbygoogle"
+           style="display:block; min-height:120px;"
+           data-ad-client="{{ ADSENSE_CLIENT }}"
+           data-ad-slot="{{ ADS_FLOW_BOTTOM_SLOT }}"
+           data-ad-format="auto"
+           data-full-width-responsive="true"></ins>
+      <script>(adsbygoogle = window.adsbygoogle || []).push({});</script>
+    </div>
+    {% endif %}
+    </div>
+    {% if ADS_ENABLED and ADSENSE_ENABLED and ADS_FLOW_SIDEBAR_RIGHT_SLOT %}
+    <aside class="hidden xl:block" aria-label="Advertisement">
+      <div class="flex min-h-[600px] flex-col items-center justify-center rounded-xl border border-slate-200 bg-white p-3 shadow-sm">
+        <span class="mb-1 block text-[10px] font-semibold uppercase tracking-widest text-slate-400">Advertisement</span>
+        <ins class="adsbygoogle"
+             style="display:block; width:100%; min-height:600px;"
+             data-ad-client="{{ ADSENSE_CLIENT }}"
+             data-ad-slot="{{ ADS_FLOW_SIDEBAR_RIGHT_SLOT }}"
+             data-ad-format="auto"
+             data-full-width-responsive="true"></ins>
+        <script>(adsbygoogle = window.adsbygoogle || []).push({});</script>
+      </div>
+    </aside>
+    {% endif %}
   </div>
 </div>
 
