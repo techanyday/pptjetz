@@ -134,9 +134,18 @@ def request_json(*, instructions: str, input_text: str, max_output_tokens: int, 
             )
             response.raise_for_status()
             payload = response.json()
+            usage = payload.get("usage") if isinstance(payload, dict) else None
+            if isinstance(usage, dict):
+                logger.info(
+                    "guided_llm_usage model=%s input_tokens=%s output_tokens=%s",
+                    _model(), usage.get("input_tokens"), usage.get("output_tokens"),
+                )
             try:
                 return _parse_object(payload)
             except GuidedPlanError as exc:
+                if isinstance(payload, dict) and payload.get("status") == "incomplete":
+                    last_error = GuidedPlanError(f"Guided response was truncated ({payload.get('incomplete_details')})")
+                    break
                 if isinstance(payload, dict):
                     diagnostics = {
                         key: payload.get(key)
@@ -304,9 +313,6 @@ def _planner_input(request: dict[str, Any]) -> str:
                 "thesis": "central message in one sentence",
                 "objective": "communication objective",
                 "storyline": "one-paragraph narrative arc",
-                "storylines": [
-                    {"title": "alternative angle title", "angle": "how it differs", "slide_titles": ["ordered slide titles"]}
-                ],
                 "style_guide": {
                     "palette_hint": "...",
                     "background_color": "#F5F7FA",
@@ -319,7 +325,6 @@ def _planner_input(request: dict[str, Any]) -> str:
                     "image_style": "...",
                     "mood": "...",
                 },
-                "layout_catalog": LAYOUT_GUIDE,
                 "slides": [
                     {
                         "layout": "one value chosen from layout_catalog that best fits this slide",
@@ -1067,7 +1072,7 @@ def _refine_slide_notes(slides: list[dict[str, Any]], request: dict[str, Any], p
             "current_notes": slide.get("notes") or "",
         }
         for index, slide in enumerate(slides, 1)
-        if len(str(slide.get("notes") or "").split()) < 70
+        if len(str(slide.get("notes") or "").split()) < 50
     ]
     if not targets:
         return slides
@@ -1155,7 +1160,7 @@ def plan_deck(
         range_min, range_max = 10, 15
     range_min = max(1, min(15, range_min))
     range_max = max(range_min, min(15, range_max))
-    slide_count = range_max
+    slide_count = (range_min + range_max + 1) // 2 if range_max > range_min else range_max
 
     timeout = int(getattr(settings, "GUIDED_TIMEOUT_SECONDS", 120) or 120)
     layout_plan = _assign_layouts(str(request.get("topic") or ""), slide_count, str(request.get("source_text") or ""))

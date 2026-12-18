@@ -3817,6 +3817,9 @@ def api_guided_regenerate_outline(deck_id: str) -> Any:
     from app.services.guided.state import guided_state, invalidate_build, push_undo, save_deck, sync_top_level
 
     guided = guided_state(deck)
+    max_regens = int(os.environ.get("GUIDED_REGENERATE_MAX_PER_DECK", "3") or 3)
+    if int(guided.get("regen_count") or 0) >= max_regens:
+        return jsonify({"ok": False, "error": f"Regeneration limit reached ({max_regens} per presentation). Use Undo or start a new deck."}), 429
     guided_request = {
         **(guided.get("request") or {}),
         "num_slides": slide_count,
@@ -3831,6 +3834,7 @@ def api_guided_regenerate_outline(deck_id: str) -> Any:
         current_app.logger.exception("guided_outline_regenerate_failed deck_id=%s", deck_id)
         return jsonify({"ok": False, "error": f"Outline regeneration failed: {exc}"}), 502
     push_undo(guided)
+    guided["regen_count"] = int(guided.get("regen_count") or 0) + 1
     guided["request"] = {**(guided.get("request") or {}), "num_slides": slide_count}
     guided["plan"] = result.get("plan") or guided.get("plan") or {}
     guided["slides"] = result.get("slides") or []
